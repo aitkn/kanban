@@ -96,11 +96,26 @@ async function getGitCommonDir(repoPath: string): Promise<string> {
 	return isAbsolute(gitCommonDir) ? gitCommonDir : join(repoPath, gitCommonDir);
 }
 
+// sked fork: the default lock budget gives up after about 5s, but one worktree setup holds this lock
+// for as long as `git worktree add` plus `git submodule update --init` take: skedai-web clones its
+// `db` submodule over SSH, about 36s on a busy machine. Every other Start on the repo then failed with
+// "Lock file is already being held". Wait up to 3 minutes instead, which stays under the 300s response
+// header timeout of the CLI's fetch, so a start fails only when a setup is truly stuck.
+const TASK_WORKTREE_SETUP_LOCK_RETRY_INTERVAL_MS = 500;
+const TASK_WORKTREE_SETUP_LOCK_MAX_WAIT_MS = 180_000;
+
 async function getTaskWorktreeSetupLock(repoPath: string): Promise<LockRequest> {
 	return {
 		path: await getGitCommonDir(repoPath),
 		type: "directory",
 		lockfileName: KANBAN_TASK_WORKTREE_SETUP_LOCKFILE_NAME,
+		retries: {
+			retries: TASK_WORKTREE_SETUP_LOCK_MAX_WAIT_MS / TASK_WORKTREE_SETUP_LOCK_RETRY_INTERVAL_MS,
+			factor: 1,
+			minTimeout: TASK_WORKTREE_SETUP_LOCK_RETRY_INTERVAL_MS,
+			maxTimeout: TASK_WORKTREE_SETUP_LOCK_RETRY_INTERVAL_MS,
+			randomize: false,
+		},
 	};
 }
 
@@ -560,6 +575,28 @@ export async function ensureTaskWorktreeIfDoesntExist(options: {
 			error: message,
 		};
 	}
+}
+
+/**
+ * sked fork: true when the task has no worktree, or one with no changes and no commits beyond its base ref,
+ * so no agent has worked in it. False when git cannot tell. The start self-check restarts only such cards.
+ */
+export async function isTaskWorktreeUntouched(options: {
+	cwd: string;
+	taskId: string;
+	baseRef: string;
+}): Promise<boolean> {
+	const context = await loadWorkspaceContext(options.cwd);
+	const worktreePath = getTaskWorktreePath(context.repoPath, normalizeTaskIdForWorktreePath(options.taskId));
+	if (!(await pathExists(worktreePath))) {
+		return true;
+	}
+	const status = await runGit(worktreePath, ["status", "--porcelain"]);
+	if (!status.ok || status.stdout.length > 0) {
+		return false;
+	}
+	const ownCommits = await runGit(worktreePath, ["rev-list", "--count", `${options.baseRef.trim()}..HEAD`]);
+	return ownCommits.ok && ownCommits.stdout === "0";
 }
 
 export async function deleteTaskWorktree(options: {

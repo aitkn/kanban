@@ -4,6 +4,7 @@ import type { RuntimeTaskSessionSummary, RuntimeWorkspaceChangesResponse } from 
 
 const workspaceTaskWorktreeMocks = vi.hoisted(() => ({
 	resolveTaskCwd: vi.fn(),
+	ensureTaskWorktreeIfDoesntExist: vi.fn(),
 }));
 
 const workspaceChangesMocks = vi.hoisted(() => ({
@@ -15,7 +16,7 @@ const workspaceChangesMocks = vi.hoisted(() => ({
 
 vi.mock("../../../src/workspace/task-worktree.js", () => ({
 	deleteTaskWorktree: vi.fn(),
-	ensureTaskWorktreeIfDoesntExist: vi.fn(),
+	ensureTaskWorktreeIfDoesntExist: workspaceTaskWorktreeMocks.ensureTaskWorktreeIfDoesntExist,
 	getTaskWorkspaceInfo: vi.fn(),
 	resolveTaskCwd: workspaceTaskWorktreeMocks.resolveTaskCwd,
 }));
@@ -27,6 +28,7 @@ vi.mock("../../../src/workspace/get-workspace-changes.js", () => ({
 	getWorkspaceChangesFromRef: workspaceChangesMocks.getWorkspaceChangesFromRef,
 }));
 
+import { createTaskStartGuard } from "../../../src/server/task-start-guard";
 import { createWorkspaceApi } from "../../../src/trpc/workspace-api";
 
 function createSummary(overrides: Partial<RuntimeTaskSessionSummary> = {}): RuntimeTaskSessionSummary {
@@ -323,5 +325,65 @@ describe("createWorkspaceApi loadChanges", () => {
 		expect(response).toBe(emptyResponse);
 		expect(workspaceChangesMocks.createEmptyWorkspaceChangesResponse).toHaveBeenCalledWith("/tmp/repo");
 		expect(workspaceChangesMocks.getWorkspaceChanges).not.toHaveBeenCalled();
+	});
+});
+
+describe("sked fork: createWorkspaceApi ensureWorktree start guard", () => {
+	function createGuardedApi() {
+		const markTaskStartFailed = vi.fn(async () => {});
+		const appendLog = vi.fn(async () => {});
+		const taskStartGuard = createTaskStartGuard({ markTaskStartFailed, appendLog });
+		const api = createWorkspaceApi({
+			ensureTerminalManagerForWorkspace: vi.fn(),
+			getScopedClineTaskSessionService: vi.fn(),
+			broadcastRuntimeWorkspaceStateUpdated: vi.fn(),
+			broadcastRuntimeProjectsUpdated: vi.fn(),
+			buildWorkspaceStateSnapshot: vi.fn(),
+			taskStartGuard,
+		});
+		return { api, taskStartGuard, markTaskStartFailed, appendLog };
+	}
+	const scope = { workspaceId: "skedai-web", workspacePath: "/tmp/repo" };
+
+	it("records a worktree that could not be created on the card and in the start log", async () => {
+		workspaceTaskWorktreeMocks.ensureTaskWorktreeIfDoesntExist.mockResolvedValue({
+			ok: false,
+			path: null,
+			baseRef: "main",
+			baseCommit: null,
+			error: "Lock file is already being held",
+		});
+		const { api, markTaskStartFailed, appendLog } = createGuardedApi();
+
+		const response = await api.ensureWorktree(scope, { taskId: "4fe16", baseRef: "main" });
+
+		expect(response.ok).toBe(false);
+		expect(markTaskStartFailed).toHaveBeenCalledWith(
+			"skedai-web",
+			"4fe16",
+			"Failed to start (worktree): Lock file is already being held",
+		);
+		expect(appendLog).toHaveBeenCalledWith(
+			expect.objectContaining({ taskId: "4fe16", step: "worktree", error: "Lock file is already being held" }),
+		);
+	});
+
+	it("creates the worktree inside the guard and records nothing when it succeeds", async () => {
+		const holder: { inFlight: boolean | null; guard: ReturnType<typeof createTaskStartGuard> | null } = {
+			inFlight: null,
+			guard: null,
+		};
+		workspaceTaskWorktreeMocks.ensureTaskWorktreeIfDoesntExist.mockImplementation(async () => {
+			holder.inFlight = holder.guard?.isInFlight("skedai-web", "4fe16") ?? null;
+			return { ok: true, path: "/tmp/wt", baseRef: "main", baseCommit: "abc" };
+		});
+		const { api, taskStartGuard, appendLog } = createGuardedApi();
+		holder.guard = taskStartGuard;
+
+		const response = await api.ensureWorktree(scope, { taskId: "4fe16", baseRef: "main" });
+
+		expect(response.ok).toBe(true);
+		expect(holder.inFlight).toBe(true);
+		expect(appendLog).not.toHaveBeenCalled();
 	});
 });

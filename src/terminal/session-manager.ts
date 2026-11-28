@@ -932,6 +932,36 @@ export class TerminalSessionManager implements TerminalSessionService {
 		return cloneSummary(summary);
 	}
 
+	// sked fork: a start that failed before or while launching the agent. The card shows the message in red
+	// instead of the spinner of a card that looks started. A live session is left alone: a failed second
+	// start of a running task must not hide the agent that is working. Returns null when nothing changed.
+	markTaskStartFailed(taskId: string, message: string): RuntimeTaskSessionSummary | null {
+		const entry = this.ensureEntry(taskId);
+		if (entry.active) {
+			return null;
+		}
+		const summary = updateSummary(entry, {
+			state: "failed",
+			pid: null,
+			reviewReason: "error",
+			exitCode: null,
+			latestHookActivity: {
+				activityText: message,
+				toolName: null,
+				toolInputSummary: null,
+				finalMessage: null,
+				hookEventName: null,
+				notificationType: null,
+				source: null,
+			},
+		});
+		for (const listener of entry.listeners.values()) {
+			listener.onState?.(cloneSummary(summary));
+		}
+		this.emitSummary(summary);
+		return cloneSummary(summary);
+	}
+
 	writeInput(taskId: string, data: Buffer): RuntimeTaskSessionSummary | null {
 		const entry = this.entries.get(taskId);
 		if (!entry?.active) {

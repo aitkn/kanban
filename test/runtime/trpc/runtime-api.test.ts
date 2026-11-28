@@ -127,6 +127,7 @@ vi.mock("../../../src/server/browser.js", () => ({
 	openInBrowser: browserMocks.openInBrowser,
 }));
 
+import { createTaskStartGuard } from "../../../src/server/task-start-guard";
 import type { RuntimeTrpcContext } from "../../../src/trpc/app-router";
 import { type CreateRuntimeApiDependencies, createRuntimeApi } from "../../../src/trpc/runtime-api";
 
@@ -502,6 +503,89 @@ describe("createRuntimeApi startTaskSession", () => {
 			taskId: "task-1",
 			baseRef: "main",
 			ensure: true,
+		});
+	});
+
+	describe("sked fork: start guard", () => {
+		function createGuardedApi(terminalManager: Record<string, unknown>) {
+			const markTaskStartFailed = vi.fn(async () => {});
+			const appendLog = vi.fn(async () => {});
+			const taskStartGuard = createTaskStartGuard({ markTaskStartFailed, appendLog });
+			const api = createTestRuntimeApi({
+				getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+				loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+				setActiveRuntimeConfig: vi.fn(),
+				getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+				getScopedClineTaskSessionService: vi.fn(async () => createClineTaskSessionServiceMock() as never),
+				resolveInteractiveShellCommand: vi.fn(),
+				runCommand: vi.fn(),
+				taskStartGuard,
+			});
+			return { api, taskStartGuard, markTaskStartFailed, appendLog };
+		}
+		const scope = { workspaceId: "workspace-1", workspacePath: "/tmp/repo" };
+		const request = { taskId: "task-1", baseRef: "main", prompt: "Investigate startup freeze" };
+
+		it("records an agent that cannot launch on the card and in the start log", async () => {
+			taskWorktreeMocks.resolveTaskCwd.mockResolvedValue("/tmp/existing-worktree");
+			const { api, markTaskStartFailed, appendLog } = createGuardedApi({
+				startTaskSession: vi.fn(async () => Promise.reject(new Error("spawn claude ENOENT"))),
+				applyTurnCheckpoint: vi.fn(),
+			});
+
+			const response = await api.startTaskSession(scope, request);
+
+			expect(response.ok).toBe(false);
+			expect(markTaskStartFailed).toHaveBeenCalledWith(
+				"workspace-1",
+				"task-1",
+				"Failed to start (session): spawn claude ENOENT",
+			);
+			expect(appendLog).toHaveBeenCalledWith(
+				expect.objectContaining({
+					taskId: "task-1",
+					step: "session",
+					outcome: "failed",
+					error: "spawn claude ENOENT",
+				}),
+			);
+		});
+
+		it("names the worktree step when the worktree cannot be created", async () => {
+			taskWorktreeMocks.resolveTaskCwd
+				.mockRejectedValueOnce(new Error("missing"))
+				.mockRejectedValueOnce(new Error("Lock file is already being held"));
+			const terminalManager = { startTaskSession: vi.fn(async () => createSummary()), applyTurnCheckpoint: vi.fn() };
+			const { api, appendLog } = createGuardedApi(terminalManager);
+
+			const response = await api.startTaskSession(scope, request);
+
+			expect(response.ok).toBe(false);
+			expect(terminalManager.startTaskSession).not.toHaveBeenCalled();
+			expect(appendLog).toHaveBeenCalledWith(
+				expect.objectContaining({ step: "worktree", error: "Lock file is already being held" }),
+			);
+		});
+
+		it("runs the start inside the guard, so the self-check sees it in flight", async () => {
+			taskWorktreeMocks.resolveTaskCwd.mockResolvedValue("/tmp/existing-worktree");
+			let inFlightDuringLaunch: boolean | null = null;
+			const holder: { guard: ReturnType<typeof createTaskStartGuard> | null } = { guard: null };
+			const { api, taskStartGuard, appendLog } = createGuardedApi({
+				startTaskSession: vi.fn(async () => {
+					inFlightDuringLaunch = holder.guard?.isInFlight("workspace-1", "task-1") ?? null;
+					return createSummary();
+				}),
+				applyTurnCheckpoint: vi.fn(),
+			});
+			holder.guard = taskStartGuard;
+
+			const response = await api.startTaskSession(scope, request);
+
+			expect(response.ok).toBe(true);
+			expect(inFlightDuringLaunch).toBe(true);
+			expect(taskStartGuard.isInFlight("workspace-1", "task-1")).toBe(false);
+			expect(appendLog).not.toHaveBeenCalled();
 		});
 	});
 

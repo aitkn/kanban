@@ -16,6 +16,7 @@ import {
 	parseWorktreeDeleteRequest,
 	parseWorktreeEnsureRequest,
 } from "../core/api-validation";
+import type { TaskStartGuard } from "../server/task-start-guard";
 import { saveWorkspaceState, WorkspaceStateConflictError } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import {
@@ -44,6 +45,8 @@ export interface CreateWorkspaceApiDependencies {
 	broadcastRuntimeWorkspaceStateUpdated: (workspaceId: string, workspacePath: string) => Promise<void> | void;
 	broadcastRuntimeProjectsUpdated: (preferredCurrentProjectId: string | null) => Promise<void> | void;
 	buildWorkspaceStateSnapshot: (workspaceId: string, workspacePath: string) => Promise<RuntimeWorkspaceStateResponse>;
+	/** sked fork: worktree creation is the first step of a task start; see runtime-api's startTaskSession. */
+	taskStartGuard?: TaskStartGuard;
 }
 
 function normalizeOptionalTaskWorkspaceScopeInput(
@@ -320,10 +323,27 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 		},
 		ensureWorktree: async (workspaceScope, input) => {
 			const body = parseWorktreeEnsureRequest(input);
-			return await ensureTaskWorktreeIfDoesntExist({
-				cwd: workspaceScope.workspacePath,
-				taskId: body.taskId,
-				baseRef: body.baseRef,
+			const ensure = () =>
+				ensureTaskWorktreeIfDoesntExist({
+					cwd: workspaceScope.workspacePath,
+					taskId: body.taskId,
+					baseRef: body.baseRef,
+				});
+			const guard = deps.taskStartGuard;
+			if (!guard) {
+				return await ensure();
+			}
+			return await guard.run(workspaceScope.workspaceId, body.taskId, async () => {
+				const ensured = await ensure();
+				if (!ensured.ok) {
+					await guard.recordFailure({
+						workspaceId: workspaceScope.workspaceId,
+						taskId: body.taskId,
+						step: "worktree",
+						error: ensured.error ?? "Worktree setup failed.",
+					});
+				}
+				return ensured;
 			});
 		},
 		deleteWorktree: async (workspaceScope, input) => {

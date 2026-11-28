@@ -36,7 +36,12 @@ import {
 	validatePasscode,
 	validateSession,
 } from "../security/passcode-manager";
-import { listWorkspaceIndexEntries, loadWorkspaceContextById, mutateWorkspaceState } from "../state/workspace-state";
+import {
+	listWorkspaceIndexEntries,
+	loadWorkspaceBoardById,
+	loadWorkspaceContextById,
+	mutateWorkspaceState,
+} from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { createTerminalWebSocketBridge } from "../terminal/ws-server";
 import { type RuntimeTrpcContext, type RuntimeTrpcWorkspaceScope, runtimeAppRouter } from "../trpc/app-router";
@@ -44,12 +49,15 @@ import { createHooksApi } from "../trpc/hooks-api";
 import { createProjectsApi } from "../trpc/projects-api";
 import { createRuntimeApi } from "../trpc/runtime-api";
 import { createWorkspaceApi } from "../trpc/workspace-api";
-import { ensureTaskWorktreeIfDoesntExist } from "../workspace/task-worktree";
+import { ensureTaskWorktreeIfDoesntExist, isTaskWorktreeUntouched } from "../workspace/task-worktree";
 import { getWebUiDir, normalizeRequestPath, readAsset } from "./assets";
 import { createCrossProjectAutoStarter, moveBacklogTaskToInProgressOnBoard } from "./cross-project-auto-start";
 import { type CrossProjectUnlinkDependencies, unlinkCrossProjectDependent } from "./cross-project-unlink";
 import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
 import type { RuntimeStateHub } from "./runtime-state-hub";
+import { createTaskStartGuard } from "./task-start-guard";
+import { appendTaskStartLog } from "./task-start-log";
+import { createTaskStartSelfCheck } from "./task-start-self-check";
 import type { WorkspaceRegistry } from "./workspace-registry";
 
 interface DisposeTrackedWorkspaceResult {
@@ -201,6 +209,19 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		broadcastTaskReadyForReview: deps.runtimeStateHub.broadcastTaskReadyForReview,
 	});
 
+	// sked fork: built once, not per request: one start of a task at a time across every request, and the
+	// self-check below can see which starts are still running.
+	const taskStartGuard = createTaskStartGuard({
+		markTaskStartFailed: async (workspaceId, taskId, message) => {
+			const context = await loadWorkspaceContextById(workspaceId);
+			if (!context) {
+				return;
+			}
+			const manager = await deps.ensureTerminalManagerForWorkspace(workspaceId, context.repoPath);
+			manager.markTaskStartFailed(taskId, message);
+		},
+	});
+
 	// sked fork: built once, not per request, so concurrent Review -> Done moves start each card once.
 	const crossProjectAutoStarter = createCrossProjectAutoStarter({
 		loadProjectBoards: deps.workspaceRegistry.loadProjectBoards,
@@ -226,10 +247,8 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		},
 	};
 
-	const createTrpcContext = async (req: IncomingMessage): Promise<RuntimeTrpcContext> => {
-		const requestUrl = new URL(req.url ?? "/", "http://localhost");
-		const scope = await resolveWorkspaceScopeFromRequest(req, requestUrl);
-		const runtimeApi = createRuntimeApi({
+	const buildRuntimeApi = () =>
+		createRuntimeApi({
 			getActiveWorkspaceId: deps.workspaceRegistry.getActiveWorkspaceId,
 			getActiveRuntimeConfig: deps.workspaceRegistry.getActiveRuntimeConfig,
 			loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
@@ -244,7 +263,39 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 			prepareForStateReset,
 			getUpdateStatus: deps.getUpdateStatus,
 			runUpdateNow: deps.runUpdateNow,
+			taskStartGuard,
 		});
+
+	// sked fork: heals or flags In Progress cards whose start never ran to the end (see task-start-self-check).
+	// KANBAN_TASK_START_SELF_CHECK=0 turns it off.
+	const selfCheckRuntimeApi = buildRuntimeApi();
+	const stopTaskStartSelfCheck =
+		process.env.KANBAN_TASK_START_SELF_CHECK?.trim() === "0"
+			? () => {}
+			: createTaskStartSelfCheck({
+					listProjects: listWorkspaceIndexEntries,
+					loadBoard: loadWorkspaceBoardById,
+					getSessionSummary: async (project, taskId) => {
+						const clineSummary = clineTaskSessionServiceByWorkspaceId
+							.get(project.workspaceId)
+							?.getSummary(taskId);
+						if (clineSummary) {
+							return clineSummary;
+						}
+						const manager = await deps.ensureTerminalManagerForWorkspace(project.workspaceId, project.repoPath);
+						return manager.getSummary(taskId);
+					},
+					isStartInFlight: taskStartGuard.isInFlight,
+					isWorktreeUntouched: async (project, card) =>
+						await isTaskWorktreeUntouched({ cwd: project.repoPath, taskId: card.id, baseRef: card.baseRef }),
+					startTask: selfCheckRuntimeApi.startTaskSession,
+					appendLog: (entry) => appendTaskStartLog(entry),
+				}).schedule();
+
+	const createTrpcContext = async (req: IncomingMessage): Promise<RuntimeTrpcContext> => {
+		const requestUrl = new URL(req.url ?? "/", "http://localhost");
+		const scope = await resolveWorkspaceScopeFromRequest(req, requestUrl);
+		const runtimeApi = buildRuntimeApi();
 		return {
 			requestedWorkspaceId: scope.requestedWorkspaceId,
 			workspaceScope: scope.workspaceScope,
@@ -255,6 +306,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				broadcastRuntimeWorkspaceStateUpdated: deps.runtimeStateHub.broadcastRuntimeWorkspaceStateUpdated,
 				broadcastRuntimeProjectsUpdated: deps.runtimeStateHub.broadcastRuntimeProjectsUpdated,
 				buildWorkspaceStateSnapshot: deps.workspaceRegistry.buildWorkspaceStateSnapshot,
+				taskStartGuard,
 			}),
 			projectsApi: createProjectsApi({
 				getActiveWorkspacePath: deps.workspaceRegistry.getActiveWorkspacePath,
@@ -540,6 +592,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 	return {
 		url,
 		close: async () => {
+			stopTaskStartSelfCheck();
 			await Promise.all(
 				Array.from(clineTaskSessionServiceByWorkspaceId.values()).map(async (service) => {
 					await service.dispose();

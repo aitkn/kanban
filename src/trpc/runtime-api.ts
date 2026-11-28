@@ -17,6 +17,7 @@ import { updateGlobalRuntimeConfig, updateRuntimeConfig } from "../config/runtim
 import type {
 	RuntimeCommandRunResponse,
 	RuntimeRunUpdateResponse,
+	RuntimeTaskSessionStartResponse,
 	RuntimeUpdateStatusResponse,
 } from "../core/api-contract";
 import {
@@ -44,6 +45,8 @@ import {
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveTaskTitle } from "../core/task-title.js";
 import { openInBrowser } from "../server/browser";
+import type { TaskStartGuard } from "../server/task-start-guard";
+import type { TaskStartStep } from "../server/task-start-log";
 import { buildRuntimeConfigResponse, resolveAgentCommand } from "../terminal/agent-registry";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { resolveTaskCwd } from "../workspace/task-worktree";
@@ -67,6 +70,8 @@ export interface CreateRuntimeApiDependencies {
 	prepareForStateReset?: () => Promise<void>;
 	getUpdateStatus: () => RuntimeUpdateStatusResponse;
 	runUpdateNow: () => Promise<RuntimeRunUpdateResponse>;
+	/** sked fork: one start of a task at a time, and a record of each start that fails. */
+	taskStartGuard?: TaskStartGuard;
 }
 
 async function resolveExistingTaskCwdOrEnsure(options: {
@@ -107,6 +112,169 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 
 	const buildConfigResponse = (runtimeConfig: RuntimeConfigState) =>
 		buildRuntimeConfigResponse(runtimeConfig, clineProviderService.getProviderSettingsSummary());
+
+	// The start itself: resolves (or creates) the worktree, then launches the agent. `progress.step` says
+	// which of the two a failure came from.
+	const launchTaskSession = async (
+		workspaceScope: RuntimeTrpcWorkspaceScope,
+		body: ReturnType<typeof parseTaskSessionStartRequest>,
+		progress: { step: TaskStartStep },
+	): Promise<RuntimeTaskSessionStartResponse> => {
+		try {
+			if (body.resumeFromTrash) {
+				deps.broadcastTaskChatCleared?.(workspaceScope.workspaceId, body.taskId);
+			}
+			const requestedClineTaskMode = body.mode ?? "act";
+			const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
+			const taskCwd = isHomeAgentSessionId(body.taskId)
+				? workspaceScope.workspacePath
+				: await resolveExistingTaskCwdOrEnsure({
+						cwd: workspaceScope.workspacePath,
+						taskId: body.taskId,
+						baseRef: body.baseRef,
+					});
+			progress.step = "session";
+			const shouldCaptureTurnCheckpoint = !body.resumeFromTrash && !isHomeAgentSessionId(body.taskId);
+
+			// Per-task config source-of-truth precedence:
+			//
+			// agentId resolution (which agent runtime to use):
+			//   1. previousTerminalAgentId — persisted in the terminal session summary from
+			//      the last run; ensures trash-restore resumes with the same agent runtime.
+			//   2. body.agentId — the card's current per-task agent override.
+			//   3. scopedRuntimeConfig.selectedAgentId — the workspace-level default.
+			//
+			// clineSettings (which LLM model and reasoning profile the Cline agent uses):
+			//   Always taken from the card's current override object. There is no
+			//   session-level persistence for these;
+			//   if the user changes the model on the card, the next session launch
+			//   (including trash-restore) uses the updated values.
+			const terminalManager = await deps.getScopedTerminalManager(workspaceScope);
+			const previousTerminalAgentId = body.resumeFromTrash
+				? (terminalManager.getSummary(body.taskId)?.agentId ?? null)
+				: null;
+			const effectiveAgentId = previousTerminalAgentId ?? body.agentId ?? scopedRuntimeConfig.selectedAgentId;
+			let useClinePath = effectiveAgentId === "cline";
+			const shouldProbePersistedClineSession =
+				body.resumeFromTrash && !useClinePath && previousTerminalAgentId === null;
+			if (shouldProbePersistedClineSession) {
+				// If the terminal summary already has a concrete non-Cline agentId,
+				// skip Cline persisted-session probing. That probe can cold-start the
+				// Cline session host and adds multi-second latency to Codex restores.
+				const clineSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
+				const persistedSession = await clineSessionService
+					.rebindPersistedTaskSession(body.taskId)
+					.catch(() => null);
+				if (persistedSession) {
+					useClinePath = true;
+				}
+			}
+
+			if (useClinePath) {
+				const hasTaskLevelClineSettingsOverride = body.clineSettings !== undefined;
+				const clineLaunchConfig = await clineProviderService.resolveLaunchConfig({
+					providerIdOverride: body.clineSettings?.providerId ?? undefined,
+					modelIdOverride: body.clineSettings?.modelId ?? undefined,
+					...(hasTaskLevelClineSettingsOverride
+						? {
+								reasoningEffortOverride: body.clineSettings?.reasoningEffort ?? null,
+							}
+						: {}),
+				});
+				const clineTaskSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
+				const resolvedClineTitle = resolveTaskTitle(body.taskTitle?.trim(), body.prompt);
+				const summary = await clineTaskSessionService.startTaskSession({
+					taskId: body.taskId,
+					cwd: taskCwd,
+					prompt: body.prompt,
+					taskTitle: resolvedClineTitle.length > 0 ? resolvedClineTitle : undefined,
+					images: body.images,
+					resumeFromTrash: body.resumeFromTrash,
+					providerId: clineLaunchConfig.providerId,
+					modelId: clineLaunchConfig.modelId,
+					mode: requestedClineTaskMode,
+					startInPlanMode: body.startInPlanMode,
+					apiKey: clineLaunchConfig.apiKey,
+					baseUrl: clineLaunchConfig.baseUrl,
+					reasoningEffort: clineLaunchConfig.reasoningEffort,
+				});
+
+				let nextSummary = summary;
+				if (shouldCaptureTurnCheckpoint) {
+					try {
+						const nextTurn = (summary.latestTurnCheckpoint?.turn ?? 0) + 1;
+						const checkpoint = await captureTaskTurnCheckpoint({
+							cwd: taskCwd,
+							taskId: body.taskId,
+							turn: nextTurn,
+						});
+						nextSummary = clineTaskSessionService.applyTurnCheckpoint(body.taskId, checkpoint) ?? summary;
+					} catch {
+						// Best effort checkpointing only.
+					}
+				}
+
+				return {
+					ok: true,
+					summary: nextSummary,
+				};
+			}
+
+			const resolvedConfig =
+				effectiveAgentId !== scopedRuntimeConfig.selectedAgentId
+					? { ...scopedRuntimeConfig, selectedAgentId: effectiveAgentId }
+					: scopedRuntimeConfig;
+			const resolved = resolveAgentCommand(resolvedConfig);
+			if (!resolved) {
+				return {
+					ok: false,
+					summary: null,
+					error: "No runnable agent command is configured. Open Settings, install a supported CLI, and select it.",
+				};
+			}
+			const summary = await terminalManager.startTaskSession({
+				taskId: body.taskId,
+				agentId: resolved.agentId,
+				binary: resolved.binary,
+				args: resolved.args,
+				autonomousModeEnabled: scopedRuntimeConfig.agentAutonomousModeEnabled,
+				cwd: taskCwd,
+				prompt: body.prompt,
+				images: body.images,
+				startInPlanMode: body.startInPlanMode,
+				resumeFromTrash: body.resumeFromTrash,
+				cols: body.cols,
+				rows: body.rows,
+				workspaceId: workspaceScope.workspaceId,
+			});
+
+			let nextSummary = summary;
+			if (shouldCaptureTurnCheckpoint) {
+				try {
+					const nextTurn = (summary.latestTurnCheckpoint?.turn ?? 0) + 1;
+					const checkpoint = await captureTaskTurnCheckpoint({
+						cwd: taskCwd,
+						taskId: body.taskId,
+						turn: nextTurn,
+					});
+					nextSummary = terminalManager.applyTurnCheckpoint(body.taskId, checkpoint) ?? summary;
+				} catch {
+					// Best effort checkpointing only.
+				}
+			}
+			return {
+				ok: true,
+				summary: nextSummary,
+			};
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return {
+				ok: false,
+				summary: null,
+				error: message,
+			};
+		}
+	};
 
 	return {
 		loadConfig: async (workspaceScope) => {
@@ -166,160 +334,32 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 			return response;
 		},
 		startTaskSession: async (workspaceScope, input) => {
+			let body: ReturnType<typeof parseTaskSessionStartRequest>;
 			try {
-				const body = parseTaskSessionStartRequest(input);
-				if (body.resumeFromTrash) {
-					deps.broadcastTaskChatCleared?.(workspaceScope.workspaceId, body.taskId);
-				}
-				const requestedClineTaskMode = body.mode ?? "act";
-				const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
-				const taskCwd = isHomeAgentSessionId(body.taskId)
-					? workspaceScope.workspacePath
-					: await resolveExistingTaskCwdOrEnsure({
-							cwd: workspaceScope.workspacePath,
-							taskId: body.taskId,
-							baseRef: body.baseRef,
-						});
-				const shouldCaptureTurnCheckpoint = !body.resumeFromTrash && !isHomeAgentSessionId(body.taskId);
-
-				// Per-task config source-of-truth precedence:
-				//
-				// agentId resolution (which agent runtime to use):
-				//   1. previousTerminalAgentId — persisted in the terminal session summary from
-				//      the last run; ensures trash-restore resumes with the same agent runtime.
-				//   2. body.agentId — the card's current per-task agent override.
-				//   3. scopedRuntimeConfig.selectedAgentId — the workspace-level default.
-				//
-				// clineSettings (which LLM model and reasoning profile the Cline agent uses):
-				//   Always taken from the card's current override object. There is no
-				//   session-level persistence for these;
-				//   if the user changes the model on the card, the next session launch
-				//   (including trash-restore) uses the updated values.
-				const terminalManager = await deps.getScopedTerminalManager(workspaceScope);
-				const previousTerminalAgentId = body.resumeFromTrash
-					? (terminalManager.getSummary(body.taskId)?.agentId ?? null)
-					: null;
-				const effectiveAgentId = previousTerminalAgentId ?? body.agentId ?? scopedRuntimeConfig.selectedAgentId;
-				let useClinePath = effectiveAgentId === "cline";
-				const shouldProbePersistedClineSession =
-					body.resumeFromTrash && !useClinePath && previousTerminalAgentId === null;
-				if (shouldProbePersistedClineSession) {
-					// If the terminal summary already has a concrete non-Cline agentId,
-					// skip Cline persisted-session probing. That probe can cold-start the
-					// Cline session host and adds multi-second latency to Codex restores.
-					const clineSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
-					const persistedSession = await clineSessionService
-						.rebindPersistedTaskSession(body.taskId)
-						.catch(() => null);
-					if (persistedSession) {
-						useClinePath = true;
-					}
-				}
-
-				if (useClinePath) {
-					const hasTaskLevelClineSettingsOverride = body.clineSettings !== undefined;
-					const clineLaunchConfig = await clineProviderService.resolveLaunchConfig({
-						providerIdOverride: body.clineSettings?.providerId ?? undefined,
-						modelIdOverride: body.clineSettings?.modelId ?? undefined,
-						...(hasTaskLevelClineSettingsOverride
-							? {
-									reasoningEffortOverride: body.clineSettings?.reasoningEffort ?? null,
-								}
-							: {}),
-					});
-					const clineTaskSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
-					const resolvedClineTitle = resolveTaskTitle(body.taskTitle?.trim(), body.prompt);
-					const summary = await clineTaskSessionService.startTaskSession({
-						taskId: body.taskId,
-						cwd: taskCwd,
-						prompt: body.prompt,
-						taskTitle: resolvedClineTitle.length > 0 ? resolvedClineTitle : undefined,
-						images: body.images,
-						resumeFromTrash: body.resumeFromTrash,
-						providerId: clineLaunchConfig.providerId,
-						modelId: clineLaunchConfig.modelId,
-						mode: requestedClineTaskMode,
-						startInPlanMode: body.startInPlanMode,
-						apiKey: clineLaunchConfig.apiKey,
-						baseUrl: clineLaunchConfig.baseUrl,
-						reasoningEffort: clineLaunchConfig.reasoningEffort,
-					});
-
-					let nextSummary = summary;
-					if (shouldCaptureTurnCheckpoint) {
-						try {
-							const nextTurn = (summary.latestTurnCheckpoint?.turn ?? 0) + 1;
-							const checkpoint = await captureTaskTurnCheckpoint({
-								cwd: taskCwd,
-								taskId: body.taskId,
-								turn: nextTurn,
-							});
-							nextSummary = clineTaskSessionService.applyTurnCheckpoint(body.taskId, checkpoint) ?? summary;
-						} catch {
-							// Best effort checkpointing only.
-						}
-					}
-
-					return {
-						ok: true,
-						summary: nextSummary,
-					};
-				}
-
-				const resolvedConfig =
-					effectiveAgentId !== scopedRuntimeConfig.selectedAgentId
-						? { ...scopedRuntimeConfig, selectedAgentId: effectiveAgentId }
-						: scopedRuntimeConfig;
-				const resolved = resolveAgentCommand(resolvedConfig);
-				if (!resolved) {
-					return {
-						ok: false,
-						summary: null,
-						error: "No runnable agent command is configured. Open Settings, install a supported CLI, and select it.",
-					};
-				}
-				const summary = await terminalManager.startTaskSession({
-					taskId: body.taskId,
-					agentId: resolved.agentId,
-					binary: resolved.binary,
-					args: resolved.args,
-					autonomousModeEnabled: scopedRuntimeConfig.agentAutonomousModeEnabled,
-					cwd: taskCwd,
-					prompt: body.prompt,
-					images: body.images,
-					startInPlanMode: body.startInPlanMode,
-					resumeFromTrash: body.resumeFromTrash,
-					cols: body.cols,
-					rows: body.rows,
-					workspaceId: workspaceScope.workspaceId,
-				});
-
-				let nextSummary = summary;
-				if (shouldCaptureTurnCheckpoint) {
-					try {
-						const nextTurn = (summary.latestTurnCheckpoint?.turn ?? 0) + 1;
-						const checkpoint = await captureTaskTurnCheckpoint({
-							cwd: taskCwd,
-							taskId: body.taskId,
-							turn: nextTurn,
-						});
-						nextSummary = terminalManager.applyTurnCheckpoint(body.taskId, checkpoint) ?? summary;
-					} catch {
-						// Best effort checkpointing only.
-					}
-				}
-				return {
-					ok: true,
-					summary: nextSummary,
-				};
+				body = parseTaskSessionStartRequest(input);
 			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				return {
-					ok: false,
-					summary: null,
-					error: message,
-				};
+				return { ok: false, summary: null, error: error instanceof Error ? error.message : String(error) };
 			}
+			const guard = deps.taskStartGuard;
+			if (!guard || isHomeAgentSessionId(body.taskId)) {
+				return await launchTaskSession(workspaceScope, body, { step: "session" });
+			}
+			// sked fork: a failed start is recorded here, where every starter passes, because the web UI's
+			// own reaction to it (a toast and a local move back to Backlog) can be lost with the page or to
+			// a board conflict, which left the card In Progress looking started.
+			return await guard.run(workspaceScope.workspaceId, body.taskId, async () => {
+				const progress: { step: TaskStartStep } = { step: "worktree" };
+				const response = await launchTaskSession(workspaceScope, body, progress);
+				if (!response.ok) {
+					await guard.recordFailure({
+						workspaceId: workspaceScope.workspaceId,
+						taskId: body.taskId,
+						step: progress.step,
+						error: response.error ?? "Task session start failed.",
+					});
+				}
+				return response;
+			});
 		},
 		stopTaskSession: async (workspaceScope, input) => {
 			try {
