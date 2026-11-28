@@ -84,6 +84,53 @@ describe("TerminalSessionManager", () => {
 		expect(recovered?.reviewReason).toBeNull();
 	});
 
+	// sked fork: a start that failed shows on the card instead of a spinner on a card that never started.
+	it("marks a task whose start failed, with no live session, as failed and announces it", () => {
+		const manager = new TerminalSessionManager();
+		const announced: RuntimeTaskSessionSummary[] = [];
+		manager.onSummary((summary) => announced.push(summary));
+
+		const marked = manager.markTaskStartFailed(
+			"4fe16",
+			"Failed to start (worktree): Lock file is already being held",
+		);
+
+		expect(marked?.state).toBe("failed");
+		expect(marked?.pid).toBeNull();
+		expect(marked?.startedAt).toBeNull();
+		expect(marked?.reviewReason).toBe("error");
+		expect(marked?.latestHookActivity?.activityText).toBe(
+			"Failed to start (worktree): Lock file is already being held",
+		);
+		expect(manager.getSummary("4fe16")?.state).toBe("failed");
+		expect(announced.map((summary) => summary.state)).toEqual(["failed"]);
+	});
+
+	it("also marks a summary a previous runtime left saying running, since no process is behind it", () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({ "task-1": createSummary({ state: "running", pid: 999999 }) });
+
+		expect(manager.markTaskStartFailed("task-1", "Failed to start (session): spawn claude ENOENT")?.state).toBe(
+			"failed",
+		);
+	});
+
+	it("leaves a live session alone when a later start of the same task fails", () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({ "task-1": createSummary({ state: "running" }) });
+		const entries = (manager as unknown as { entries: Map<string, { active: unknown }> }).entries;
+		const entry = entries.get("task-1");
+		if (!entry) {
+			throw new Error("missing entry");
+		}
+		entry.active = { session: { stop: vi.fn() } };
+
+		const marked = manager.markTaskStartFailed("task-1", "Failed to start (worktree): boom");
+
+		expect(marked).toBeNull();
+		expect(manager.getSummary("task-1")?.state).toBe("running");
+	});
+
 	it("tracks only the latest two turn checkpoints", () => {
 		const manager = new TerminalSessionManager();
 		manager.hydrateFromRecord({

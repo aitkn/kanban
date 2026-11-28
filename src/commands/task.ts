@@ -815,33 +815,39 @@ async function startTask(input: {
 		}
 	}
 
+	// sked fork: always ask the runtime to start the session. It reuses a live session (a running agent, or
+	// one awaiting review) and launches one otherwise. Deciding here from the saved summary is not safe: a
+	// runtime restart reloads every summary from sessions.json, so a card whose agent is long gone can still
+	// say "running", and `task start` then reported "already in progress" without starting anything.
 	const existingSession = runtimeState.sessions[task.id] ?? null;
-	const shouldStartSession = !existingSession || existingSession.state !== "running";
-
-	if (shouldStartSession) {
-		const ensured = await runtimeClient.workspace.ensureWorktree.mutate({
-			taskId: task.id,
-			baseRef: task.baseRef,
-		});
-		if (!ensured.ok) {
-			throw new Error(ensured.error ?? "Could not ensure task worktree.");
-		}
-
-		const started = await runtimeClient.runtime.startTaskSession.mutate({
-			taskId: task.id,
-			prompt: task.prompt,
-			taskTitle: task.title,
-			startInPlanMode: task.startInPlanMode,
-			baseRef: task.baseRef,
-			agentId: task.agentId,
-			clineSettings: task.clineSettings,
-		});
-		if (!started.ok || !started.summary) {
-			throw new Error(started.error ?? "Could not start task session.");
-		}
+	const ensured = await runtimeClient.workspace.ensureWorktree.mutate({
+		taskId: task.id,
+		baseRef: task.baseRef,
+	});
+	if (!ensured.ok) {
+		throw new Error(ensured.error ?? "Could not ensure task worktree.");
 	}
 
-	const moved = await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (latestState) => {
+	const started = await runtimeClient.runtime.startTaskSession.mutate({
+		taskId: task.id,
+		prompt: task.prompt,
+		taskTitle: task.title,
+		startInPlanMode: task.startInPlanMode,
+		baseRef: task.baseRef,
+		agentId: task.agentId,
+		clineSettings: task.clineSettings,
+	});
+	if (!started.ok || !started.summary) {
+		throw new Error(started.error ?? "Could not start task session.");
+	}
+	// The runtime hands back the live session unchanged when it reused one.
+	const sessionStarted =
+		existingSession === null ||
+		started.summary.startedAt === null ||
+		started.summary.startedAt !== existingSession.startedAt ||
+		started.summary.pid !== existingSession.pid;
+
+	await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (latestState) => {
 		const movement = moveTaskToColumn(latestState.board, input.taskId, "in_progress");
 		if (!movement.task) {
 			throw new Error(`Task "${input.taskId}" could not be resolved.`);
@@ -858,21 +864,10 @@ async function startTask(input: {
 		};
 	});
 
-	if (!moved.moved) {
-		return {
-			ok: true,
-			message: `Task "${input.taskId}" is already in progress.`,
-			task: {
-				id: task.id,
-				prompt: task.prompt,
-				column: "in_progress",
-				workspacePath: workspaceRepoPath,
-			},
-		};
-	}
-
 	return {
 		ok: true,
+		sessionStarted,
+		...(sessionStarted ? {} : { message: `Task "${input.taskId}" is already running.` }),
 		task: {
 			id: task.id,
 			prompt: task.prompt,

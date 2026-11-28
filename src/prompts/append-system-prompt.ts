@@ -346,6 +346,7 @@ Parameters:
 
 Notes:
 - A backlog task whose prerequisites (same-board links and cross-project links) are not all done is refused with \`"ok": false\` and an \`openPrerequisites\` list giving each one's \`ref\`, \`column\` and \`title\`. Tell the user what it waits on; only pass \`--force\` when they ask to start it anyway.
+- An \`in_progress\` task with no live agent session (a start that failed or was interrupted) is started again. \`"sessionStarted": false\` means its session was already running or awaiting review, and nothing changed.
 
 # Workflow Notes
 

@@ -4,7 +4,12 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { deleteTaskWorktree, ensureTaskWorktreeIfDoesntExist } from "../../src/workspace/task-worktree";
+import { lockedFileSystem } from "../../src/fs/locked-file-system";
+import {
+	deleteTaskWorktree,
+	ensureTaskWorktreeIfDoesntExist,
+	isTaskWorktreeUntouched,
+} from "../../src/workspace/task-worktree";
 import { createGitTestEnv } from "../utilities/git-env";
 import { createTempDir } from "../utilities/temp-dir";
 
@@ -438,6 +443,92 @@ describe.sequential("task-worktree integration", () => {
 
 				expect(restored.warning).toContain("Saved task changes could not be reapplied automatically.");
 				expect(runGit(restored.path, ["rev-parse", "HEAD"])).toBe(createdCommit);
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	// sked fork: a worktree whose setup outlasts a few seconds (skedai-web clones its `db` submodule
+	// over SSH, about 36s under load) used to make every other Start on the repo fail with "Lock file is
+	// already being held" after about 5s of waiting.
+	it("waits for another card's slow worktree setup instead of failing on the setup lock", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-slow-setup-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				mkdirSync(repoPath, { recursive: true });
+				runGit(repoPath, ["init"]);
+				runGit(repoPath, ["config", "user.name", "Kanban Test"]);
+				runGit(repoPath, ["config", "user.email", "kanban-test@example.com"]);
+				writeFileSync(join(repoPath, "README.md"), "hello\n", "utf8");
+				runGit(repoPath, ["add", "."]);
+				runGit(repoPath, ["commit", "-m", "init"]);
+
+				let releaseHeldLock = (): void => {};
+				let lockHeld = (): void => {};
+				const lockIsHeld = new Promise<void>((resolve) => {
+					lockHeld = resolve;
+				});
+				const slowSetup = lockedFileSystem.withLock(
+					{ path: join(repoPath, ".git"), type: "directory", lockfileName: "kanban-task-worktree-setup.lock" },
+					async () => {
+						lockHeld();
+						await new Promise<void>((resolve) => {
+							releaseHeldLock = resolve;
+						});
+					},
+				);
+				await lockIsHeld;
+				const ensuring = ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId: "waits-for-lock",
+					baseRef: "HEAD",
+				});
+				await new Promise((resolve) => setTimeout(resolve, 7_000));
+				releaseHeldLock();
+				await slowSetup;
+
+				const ensured = await ensuring;
+				expect(ensured.error).toBeUndefined();
+				expect(ensured.ok).toBe(true);
+			} finally {
+				cleanup();
+			}
+		});
+	}, 30_000);
+
+	// sked fork: the start self-check restarts only cards whose worktree no agent has worked in.
+	it("tells an untouched task worktree from one with changes or commits", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-untouched-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				mkdirSync(repoPath, { recursive: true });
+				runGit(repoPath, ["init"]);
+				runGit(repoPath, ["config", "user.name", "Kanban Test"]);
+				runGit(repoPath, ["config", "user.email", "kanban-test@example.com"]);
+				writeFileSync(join(repoPath, "README.md"), "hello\n", "utf8");
+				runGit(repoPath, ["add", "."]);
+				runGit(repoPath, ["commit", "-m", "init"]);
+				const branch = runGit(repoPath, ["symbolic-ref", "--short", "HEAD"]);
+				const task = { cwd: repoPath, taskId: "untouched-check", baseRef: branch };
+
+				expect(await isTaskWorktreeUntouched(task)).toBe(true);
+
+				const ensured = await ensureTaskWorktreeIfDoesntExist(task);
+				if (!ensured.ok || !ensured.path) {
+					throw new Error(ensured.error ?? "no worktree");
+				}
+				expect(await isTaskWorktreeUntouched(task)).toBe(true);
+
+				writeFileSync(join(ensured.path, "notes.md"), "work in progress\n", "utf8");
+				expect(await isTaskWorktreeUntouched(task)).toBe(false);
+
+				runGit(ensured.path, ["add", "."]);
+				runGit(ensured.path, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "work"]);
+				expect(runGit(ensured.path, ["status", "--porcelain"])).toBe("");
+				expect(await isTaskWorktreeUntouched(task)).toBe(false);
 			} finally {
 				cleanup();
 			}
