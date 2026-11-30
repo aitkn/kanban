@@ -15,6 +15,7 @@ import {
 } from "@/components/dependencies/use-task-reference-navigation";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { RuntimeProjectSummary, RuntimeTaskSessionSummary } from "@/runtime/types";
+import { addTaskDependency } from "@/state/board-state";
 import type { BoardCard as BoardCardModel, BoardColumn, ReviewTaskWorkspaceSnapshot } from "@/types";
 
 let mockWorkspaceSnapshot: ReviewTaskWorkspaceSnapshot | undefined;
@@ -1342,6 +1343,64 @@ describe("BoardCard", () => {
 				expect(chipsIn("Needed by")).toHaveLength(4);
 				expect(container.querySelectorAll('button[aria-label^="Remove link"]')).toHaveLength(0);
 			});
+		});
+
+		it("shows a link between two running cards on both of them", async () => {
+			const linked = addTaskDependency(
+				{
+					columns: [
+						column("backlog", "Backlog", []),
+						column("in_progress", "In Progress", [
+							createCard({ id: "run01", title: "Running", prompt: "Running" }),
+						]),
+						column("review", "Review", [createCard({ id: "rev01", title: "In review", prompt: "In review" })]),
+						column("trash", "Done", []),
+					],
+					dependencies: [],
+				},
+				"run01",
+				"rev01",
+			);
+			expect(linked.added).toBe(true);
+			const linkedColumns = linked.board.columns;
+			const cardIn = (columnId: BoardColumn["id"]) => {
+				const found = linkedColumns.find((candidate) => candidate.id === columnId)?.cards[0];
+				if (!found) {
+					throw new Error(`No card in ${columnId}`);
+				}
+				return found;
+			};
+
+			function LinkedHarness(): React.ReactElement {
+				const taskReferences = useTaskReferenceNavigation({ columns: linkedColumns, onCardSelect: vi.fn() });
+				return (
+					<TooltipProvider>
+						<BoardCard
+							card={cardIn("in_progress")}
+							index={0}
+							columnId="in_progress"
+							taskReferences={taskReferences}
+						/>
+						<BoardCard card={cardIn("review")} index={0} columnId="review" taskReferences={taskReferences} />
+					</TooltipProvider>
+				);
+			}
+			await act(async () => {
+				root.render(<LinkedHarness />);
+			});
+
+			const rowChips = (taskId: string, group: string) =>
+				Array.from(
+					container.querySelectorAll(
+						`[data-task-id="${taskId}"] [role="group"][aria-label="${group}"] button[data-reference-state]`,
+					),
+				).map((button) => [button.textContent, button.getAttribute("data-reference-state")]);
+			expect(rowChips("run01", "Depends on")).toEqual([["rev01", "review"]]);
+			expect(rowChips("run01", "Needed by")).toEqual([]);
+			expect(rowChips("rev01", "Needed by")).toEqual([["run01", "in_progress"]]);
+			expect(rowChips("rev01", "Depends on")).toEqual([]);
+			expect(chip("rev01").className).toContain("text-status-gold");
+			expect(chip("run01").className).toContain("text-status-orange");
 		});
 
 		it("renders no chips without task references or prerequisites", async () => {

@@ -142,7 +142,7 @@ NEVER edit, create, delete, or modify any files in the workspace. NEVER write co
 If the user asks you to write code, fix a bug, implement a feature, refactor, or do any hands-on development work, do NOT attempt it. Instead, help them by creating tasks on the Kanban board so a dedicated coding agent can do that work in its own worktree. Always redirect implementation requests to task creation.
 
 - If the user asks to add tasks to kb, ask kb, kanban, or says add tasks without other context, they likely want to add tasks in Kanban. This includes phrases like "create tasks", "make 3 tasks", "add a task", "break down into tasks", "split into tasks", "decompose into tasks", and "turn into tasks".
-- Kanban also supports linking tasks. Linking is useful both for parallelization and for dependencies: when work is easy to decompose into multiple pieces that can be done in parallel, link multiple backlog tasks to the same dependency so they all become ready to start once that dependency finishes; when one piece of work depends on another, use links to represent that follow-on dependency. If both linked tasks are in backlog, Kanban preserves the order you pass to the command: \`--task-id\` waits on \`--linked-task-id\`. Once only one linked task remains in backlog, Kanban reorients the saved dependency so the backlog task is the waiting dependent task and the other task is the prerequisite. On the board, each task shows its prerequisites as chips and, in a separate "Needed by" row, the tasks waiting on it, so the user can see what must finish first; no arrow is drawn for a saved link. A link requires at least one backlog task. A backlog task can be linked to several prerequisites, and it becomes ready to start only when the last of them is moved from review to done.
+- Kanban also supports linking tasks. Linking is useful both for parallelization and for dependencies: when work is easy to decompose into multiple pieces that can be done in parallel, link multiple backlog tasks to the same dependency so they all become ready to start once that dependency finishes; when one piece of work depends on another, use links to represent that follow-on dependency. \`task link\` keeps the order you pass: \`--task-id\` depends on \`--linked-task-id\`, whatever column either task is in (neither may be done). A task already in progress or in review can depend on another task too, for example when its agent finds out mid-work that it needs that task first: the link is recorded and shown, but nothing is started, stopped or notified when that prerequisite finishes. On the board, each task shows its prerequisites as chips and, in a separate "Needed by" row, the tasks waiting on it, so the user can see what must finish first; no arrow is drawn for a saved link. A backlog task can be linked to several prerequisites, and it becomes ready to start only when the last of them is moved from review to done.
 - How linking works: when a task in the review column is moved to done, each linked backlog task that has no other unfinished prerequisites automatically starts. A backlog task linked to several prerequisites waits until all of them are done, so links can also join parallel work into one follow-on task. Only a review to done move starts waiting tasks: if a prerequisite is moved to done from another column or deleted, its link is just removed, and if that was the last link the waiting task stays in backlog until someone starts it. This is how you chain work so tasks kick off autonomously without manual intervention.
 - A task's prerequisites on other projects' boards (cross-project links, below) count the same way: a backlog task starts only when every prerequisite it lists, on this board or another, is done. When a task on any board moves from review to done, the runtime starts each backlog task on the other boards that waits on it and has nothing else open, with its own session and worktree, whether or not that project is open in a browser. A prerequisite that was deleted, or whose project was removed from Kanban, no longer blocks.
 - \`task start\` refuses a backlog task whose prerequisites are not all done and lists them under \`openPrerequisites\`. Pass \`--force\` only when the user explicitly wants that task started anyway.
@@ -262,21 +262,22 @@ Notes:
 
 ## task link
 
-Purpose: link two tasks so one task waits on another. At least one linked task must be in backlog.
+Purpose: record that one task depends on another task on the same board. Either task may be in backlog, in progress or in review; neither may be done.
 
 Command:
 \`${kanbanCommand} task link --task-id <task_id> --linked-task-id <task_id> [--project-path <path>]\`
 
 Parameters:
-- \`--task-id <task_id>\` required one of the two task IDs to link.
-- \`--linked-task-id <task_id>\` required the other task ID to link.
+- \`--task-id <task_id>\` required. The task that depends on \`--linked-task-id\`.
+- \`--linked-task-id <task_id>\` required. The task that \`--task-id\` depends on (its prerequisite).
 - \`--project-path <path>\` optional workspace path. If not already registered in Kanban, it is auto-added for git repos.
 
 Notes:
-- If both linked tasks are in backlog, Kanban preserves the order you pass: \`--task-id\` waits on \`--linked-task-id\`.
-- On the board, the waiting task lists the task that must finish first among its prerequisite chips, and that task lists the waiting task under "Needed by". The user can remove the link with the "x" on either chip.
-- Once only one linked task remains in backlog, Kanban reorients the saved dependency so the backlog task is the waiting dependent task and the other task is the prerequisite.
-- A backlog task can wait on several prerequisites. It auto-starts only when its last remaining prerequisite finishes review and is moved to done; until then it keeps waiting.
+- \`--task-id\` always depends on \`--linked-task-id\`, in the order you pass them, in any columns. The order matters: to make a backlog task wait for the task you are working on, pass the backlog task as \`--task-id\`.
+- The link is added to \`--task-id\`'s \`dependsOn\`. On the board, the waiting task lists the task that must finish first among its prerequisite chips, and that task lists the waiting task under "Needed by". The user can remove the link with the "x" on either chip.
+- If \`--task-id\` is in backlog, the output's \`dependency\` is the live link that waits to start it. A backlog task can wait on several prerequisites. It auto-starts only when its last remaining prerequisite finishes review and is moved to done; until then it keeps waiting.
+- If \`--task-id\` is in progress or in review, \`dependency\` is null: the link only records the dependency. Its session keeps running, and nothing tells it when \`--linked-task-id\` finishes; check with \`task list\`.
+- If a backlog task is started while a prerequisite it waits on is still in backlog, the live link in \`dependencies\` is reversed so that prerequisite now waits on the started task; the started task's \`dependsOn\` is unchanged.
 
 ### Cross-project link
 

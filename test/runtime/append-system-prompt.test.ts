@@ -79,6 +79,17 @@ describe("renderAppendSystemPrompt", () => {
 		expect(rendered).toContain("`db#c64f9`");
 	});
 
+	// sked fork
+	it("tells the agent that task link keeps its order in any column, including for a running task", () => {
+		const rendered = renderAppendSystemPrompt("kanban");
+		expect(rendered).not.toContain("A link requires at least one backlog task");
+		expect(rendered).not.toContain("At least one linked task must be in backlog");
+		expect(rendered).toContain(
+			"`--task-id` always depends on `--linked-task-id`, in the order you pass them, in any columns.",
+		);
+		expect(rendered).toContain("If `--task-id` is in progress or in review, `dependency` is null");
+	});
+
 	it("renders Kanban sidebar guidance and command reference", () => {
 		const rendered = renderAppendSystemPrompt("kanban");
 		expect(rendered).toContain("Kanban sidebar agent");

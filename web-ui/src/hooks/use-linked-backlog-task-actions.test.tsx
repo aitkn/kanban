@@ -212,6 +212,42 @@ describe("useLinkedBacklogTaskActions", () => {
 		});
 	});
 
+	it("links two cards outside Backlog: the first depends on the second, with no live link", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		const boardWithRunningCard = (): BoardData => {
+			const board = createBoard();
+			return {
+				...board,
+				columns: board.columns.map((column) =>
+					column.id === "in_progress" ? { ...column, cards: [createTask("task-4", "Running task", 4)] } : column,
+				),
+			};
+		};
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					boardFactory={boardWithRunningCard}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+		await act(async () => {
+			(latestSnapshot as HookSnapshot | null)?.handleCreateDependency("task-4", "task-2");
+		});
+
+		const snapshot = latestSnapshot as HookSnapshot | null;
+		const running = snapshot?.board.columns
+			.find((column) => column.id === "in_progress")
+			?.cards.find((card) => card.id === "task-4");
+		expect(showAppToastMock).not.toHaveBeenCalled();
+		expect(trackTaskDependencyCreatedMock).toHaveBeenCalledTimes(1);
+		expect(running?.dependsOn).toEqual([{ taskId: "task-2" }]);
+		expect(snapshot?.board.dependencies).toEqual([]);
+	});
+
 	it("tracks how many linked tasks were auto-started when a parent task is trashed", async () => {
 		let latestSnapshot: HookSnapshot | null = null;
 		const kickoffTaskInProgress = vi.fn(async () => true);
