@@ -177,7 +177,10 @@ function runtimeStateStreamReducer(
 			? {
 					...action.payload.workspaceState,
 					sessions: mergeTaskSessionSummaries(
-						state.workspaceState?.sessions ?? {},
+						// sked fork: a reconnect can be answered with another project, when this one was removed.
+						action.payload.currentProjectId === state.currentProjectId
+							? (state.workspaceState?.sessions ?? {})
+							: {},
 						Object.values(action.payload.workspaceState.sessions ?? {}),
 					),
 				}

@@ -246,6 +246,7 @@ function hasCodexStartupUiRendered(text: string): boolean {
 export class TerminalSessionManager implements TerminalSessionService {
 	private readonly entries = new Map<string, SessionEntry>();
 	private readonly summaryListeners = new Set<(summary: RuntimeTaskSessionSummary) => void>();
+	private readonly protectedTaskIds = new Set<string>();
 	private readonly ptyBackend: PtyBackend;
 	private readonly namespace: string;
 
@@ -447,6 +448,20 @@ export class TerminalSessionManager implements TerminalSessionService {
 		return Array.from(this.entries.values())
 			.filter((entry) => entry.active !== null)
 			.map((entry) => cloneSummary(entry.summary));
+	}
+
+	// sked fork: sessions this runtime could not attach but a later one may: the PTY host lists them, or it
+	// could not be asked. Their summaries must outlive a board save even when their card is gone.
+	protectSessions(taskIds: Iterable<string>): void {
+		for (const taskId of taskIds) {
+			this.protectedTaskIds.add(taskId);
+		}
+	}
+
+	// sked fork: the sessions no save or cleanup of sessions.json may drop, whatever the board says.
+	listProtectedTaskIds(): string[] {
+		const liveTaskIds = this.listLiveSummaries().map((summary) => summary.taskId);
+		return Array.from(new Set([...liveTaskIds, ...this.protectedTaskIds]));
 	}
 
 	attach(taskId: string, listener: TerminalSessionListener): (() => void) | null {

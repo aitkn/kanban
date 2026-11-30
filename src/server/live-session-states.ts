@@ -7,9 +7,9 @@
 // had the agent, reattach kept the saved state, and the card sat In Progress looking busy while the agent
 // waited at its prompt. A board nobody keeps open in a browser could go days without a save.
 //
-// This file holds only the sessions with a live process, tens of entries rather than the thousands
-// sessions.json carries, so it is cheap to rewrite shortly after every state change. On startup it is laid
-// over sessions.json before reattaching, and the newer record of each session wins.
+// This file holds only the sessions with a live process, so it is cheap to rewrite shortly after every
+// state change. On startup it is laid over sessions.json before reattaching, and the newer record of each
+// session wins. Cleaning sessions.json (see core/project-sessions) keeps every session listed here.
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";

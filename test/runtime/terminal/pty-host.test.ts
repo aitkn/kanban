@@ -1,4 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -343,6 +345,48 @@ describe("PTY host", () => {
 		expect(spawned).toBeInstanceOf(PtySession);
 		spawned.stop();
 		expect((await backend.listDetachedSessions("ws")).map((session) => session.taskId)).toEqual(["left-behind"]);
+	});
+
+	it("does not report 'no sessions' when a host is listening but does not answer", async () => {
+		const privateDirectory = join(directory, "silent");
+		mkdirSync(privateDirectory, { mode: 0o700 });
+		const silentSocketPath = join(privateDirectory, "host.sock");
+		const silentHost = createServer(() => {});
+		await new Promise<void>((resolve) => silentHost.listen(silentSocketPath, resolve));
+		const backend = new PtyHostBackend({
+			socketPath: silentSocketPath,
+			hostScriptPath: "unused",
+			logPath: "unused",
+			spawnInHost: true,
+			warn: () => {},
+		});
+		try {
+			await expect(backend.listDetachedSessions("ws")).rejects.toThrow("did not answer");
+		} finally {
+			silentHost.close();
+		}
+	});
+
+	it("reports no sessions when no host runs, also when a dead one left its socket behind", async () => {
+		const privateDirectory = join(directory, "gone");
+		mkdirSync(privateDirectory, { mode: 0o700 });
+		const deadSocketPath = join(privateDirectory, "host.sock");
+		const backend = new PtyHostBackend({
+			socketPath: deadSocketPath,
+			hostScriptPath: "unused",
+			logPath: "unused",
+			spawnInHost: true,
+			warn: () => {},
+		});
+		expect(await backend.listDetachedSessions("ws")).toEqual([]);
+
+		// A process that is killed does not unlink its socket.
+		spawnSync(process.execPath, [
+			"-e",
+			`require("node:net").createServer().listen(${JSON.stringify(deadSocketPath)}, () => process.kill(process.pid, "SIGKILL"))`,
+		]);
+		expect(existsSync(deadSocketPath)).toBe(true);
+		expect(await backend.listDetachedSessions("ws")).toEqual([]);
 	});
 
 	it("refuses a socket directory other users can enter and runs PTYs in process instead", async () => {

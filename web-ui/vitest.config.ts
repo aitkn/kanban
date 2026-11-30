@@ -20,6 +20,8 @@ export default defineConfig({
 			"@runtime-task-id": resolve(__dirname, "../src/core/task-id.ts"),
 			// sked fork: formats cross-project task references (db#c64f9).
 			"@runtime-project-short-name": resolve(__dirname, "../src/core/project-short-name.ts"),
+			// sked fork: which session summaries belong to a project.
+			"@runtime-project-sessions": resolve(__dirname, "../src/core/project-sessions.ts"),
 			"@runtime-task-title": resolve(__dirname, "../src/core/task-title.ts"),
 			"@runtime-task-worktree-path": resolve(__dirname, "../src/workspace/task-worktree-path.ts"),
 			"@runtime-task-state": resolve(__dirname, "../src/core/task-board-mutations.ts"),

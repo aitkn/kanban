@@ -2,7 +2,11 @@ import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { RuntimeWorkspaceStateResponse, RuntimeWorkspaceStateSaveRequest } from "@/runtime/types";
+import type {
+	RuntimeTaskSessionSummary,
+	RuntimeWorkspaceStateResponse,
+	RuntimeWorkspaceStateSaveRequest,
+} from "@/runtime/types";
 import { useWorkspacePersistence } from "@/runtime/use-workspace-persistence";
 import { WorkspaceStateConflictError } from "@/runtime/workspace-state-query";
 import type { BoardData } from "@/types";
@@ -41,17 +45,36 @@ function boardTitled(title: string): BoardData {
 	};
 }
 
+function sessionSummary(taskId: string): RuntimeTaskSessionSummary {
+	return {
+		taskId,
+		state: "running",
+		agentId: "claude",
+		workspacePath: null,
+		pid: null,
+		startedAt: 1,
+		updatedAt: 1,
+		lastOutputAt: null,
+		reviewReason: null,
+		exitCode: null,
+		lastHookAt: null,
+		latestHookActivity: null,
+	};
+}
+
 type Persist = (input: {
 	workspaceId: string;
 	payload: RuntimeWorkspaceStateSaveRequest;
 }) => Promise<RuntimeWorkspaceStateResponse>;
 
 function Harness({
+	sessions = {},
 	persist,
 	refetch,
 	onRevisionChange,
 	exposeSetBoard,
 }: {
+	sessions?: Record<string, RuntimeTaskSessionSummary>;
 	persist: Persist;
 	refetch: () => Promise<unknown>;
 	onRevisionChange: (revision: number) => void;
@@ -64,7 +87,7 @@ function Harness({
 	}, [exposeSetBoard]);
 	useWorkspacePersistence({
 		board,
-		sessions: {},
+		sessions,
 		currentProjectId: "project-1",
 		workspaceRevision: revision,
 		hydrationNonce: 0,
@@ -134,6 +157,46 @@ describe("useWorkspacePersistence", () => {
 		expect(refetch).toHaveBeenCalledTimes(1);
 		expect(onRevisionChange).not.toHaveBeenCalledWith(6);
 		expect(recordConfirmedBoardMock).not.toHaveBeenCalled();
+	});
+
+	it("posts only the sessions of this project's cards, sidebar agent and terminals", async () => {
+		const persist = vi.fn<Persist>(async (input) => ({ revision: 6, board: input.payload.board }) as never);
+		const sessionIds = [
+			"task-1",
+			"__detail_terminal__:task-1",
+			"__home_agent__:project-1:claude",
+			"__home_agent__:project-2:claude",
+			"other-project-task",
+			"deleted-task",
+		];
+		const sessions = Object.fromEntries(sessionIds.map((id) => [id, sessionSummary(id)]));
+		let setBoard: ((board: BoardData) => void) | null = null;
+
+		await act(async () => {
+			root.render(
+				<Harness
+					sessions={sessions}
+					persist={persist}
+					refetch={async () => undefined}
+					onRevisionChange={() => {}}
+					exposeSetBoard={(next) => {
+						setBoard = next;
+					}}
+				/>,
+			);
+		});
+		await act(async () => {
+			setBoard?.(boardTitled("edited locally"));
+		});
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(1000);
+		});
+
+		expect(Object.keys(persist.mock.calls[0]?.[0].payload.sessions ?? {})).toEqual([
+			"task-1",
+			"__detail_terminal__:task-1",
+			"__home_agent__:project-1:claude",
+		]);
 	});
 
 	it("records the board a successful save wrote as confirmed", async () => {

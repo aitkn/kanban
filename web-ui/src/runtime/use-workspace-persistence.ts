@@ -1,3 +1,4 @@
+import { selectProjectSessions } from "@runtime-project-sessions";
 import { useEffect, useRef, useState } from "react";
 import type {
 	RuntimeTaskSessionSummary,
@@ -103,7 +104,8 @@ export function useWorkspacePersistence({
 			}
 			const payload: RuntimeWorkspaceStateSaveRequest = {
 				board,
-				sessions: sessionsRef.current,
+				// sked fork: not the sessions of deleted cards or of projects shown earlier (sked_ai#7635).
+				sessions: selectProjectSessions(sessionsRef.current, { workspaceId: persistWorkspaceId, board }),
 				expectedRevision: workspaceRevision,
 			};
 			void (async () => {

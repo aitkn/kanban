@@ -17,6 +17,7 @@ import {
 	runtimeWorkspaceStateSaveRequestSchema,
 } from "../core/api-contract";
 import { createGitProcessEnv } from "../core/git-process-env";
+import { selectProjectSessions } from "../core/project-sessions";
 import { validateProjectShortName } from "../core/project-short-name";
 import { recordLinkedPrerequisites, updateTaskDependencies } from "../core/task-board-mutations";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
@@ -699,9 +700,16 @@ export async function loadWorkspaceState(cwd: string): Promise<RuntimeWorkspaceS
 	return toWorkspaceStateResponse(context, board, sessions, meta.revision);
 }
 
+export interface SaveWorkspaceStateOptions {
+	/** sked fork: sessions with a process behind them, or that may be reattached to one. Saved even when their
+	 * card is not on the board. */
+	liveTaskIds?: Iterable<string>;
+}
+
 export async function saveWorkspaceState(
 	cwd: string,
 	payload: RuntimeWorkspaceStateSaveRequest,
+	options: SaveWorkspaceStateOptions = {},
 ): Promise<RuntimeWorkspaceStateResponse> {
 	const parsedPayload = parseWorkspaceStateSavePayload(payload);
 	const context = await loadWorkspaceContext(cwd);
@@ -718,7 +726,13 @@ export async function saveWorkspaceState(
 			throw new WorkspaceStateConflictError(expectedRevision, currentMeta.revision);
 		}
 		const board = parsedPayload.board;
-		const sessions = parsedPayload.sessions;
+		// sked fork: a save never stores the sessions of other projects or of deleted cards (sked_ai#7635).
+		const sessions = selectProjectSessions(parsedPayload.sessions, {
+			workspaceId: context.workspaceId,
+			repoPath: context.repoPath,
+			board,
+			liveTaskIds: options.liveTaskIds,
+		});
 		const nextRevision = currentMeta.revision + 1;
 		const nextMeta: WorkspaceStateMeta = {
 			revision: nextRevision,
@@ -736,6 +750,41 @@ export async function saveWorkspaceState(
 		});
 
 		return toWorkspaceStateResponse(context, board, sessions, nextRevision);
+	});
+}
+
+/**
+ * sked fork: rewrites a project's sessions.json without the sessions that are not its own (see
+ * `selectProjectSessions`). Saves keep the file clean from then on; this cleans the ones written before they
+ * did, and what cards deleted through the CLI leave behind. The board and its revision are not touched, so
+ * no open browser sees a conflict. Returns how many sessions it removed.
+ */
+export async function pruneWorkspaceSessions(input: {
+	workspaceId: string;
+	repoPath: string;
+	/** Sessions that must survive: those with a process, or that may be reattached to one. */
+	liveTaskIds: Iterable<string>;
+}): Promise<number> {
+	const { workspaceId } = input;
+	// Taking the lock creates the project's directory.
+	if ((await readJsonFile(getWorkspaceSessionsPath(workspaceId))) === null) {
+		return 0;
+	}
+	return await lockedFileSystem.withLock(getWorkspaceDirectoryLockRequest(workspaceId), async () => {
+		// Without a board nothing says whose sessions these are.
+		if ((await readJsonFile(getWorkspaceBoardPath(workspaceId))) === null) {
+			return 0;
+		}
+		const board = await readWorkspaceBoard(workspaceId);
+		const sessions = await readWorkspaceSessions(workspaceId);
+		const ownSessions = selectProjectSessions(sessions, { ...input, board });
+		const removedCount = Object.keys(sessions).length - Object.keys(ownSessions).length;
+		if (removedCount > 0) {
+			await lockedFileSystem.writeJsonFileAtomic(getWorkspaceSessionsPath(workspaceId), ownSessions, {
+				lock: null,
+			});
+		}
+		return removedCount;
 	});
 }
 

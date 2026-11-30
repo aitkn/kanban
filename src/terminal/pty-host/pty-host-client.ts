@@ -126,6 +126,20 @@ export class PtyHostProcess implements PtyProcess {
 	}
 }
 
+/** Whether a process accepts connections on the socket. A dead host can leave the file behind. */
+export async function isSocketListening(socketPath: string): Promise<boolean> {
+	return await new Promise<boolean>((resolve) => {
+		const socket = createConnection(socketPath);
+		socket.once("connect", () => {
+			socket.destroy();
+			resolve(true);
+		});
+		socket.once("error", (error: NodeJS.ErrnoException) => {
+			resolve(error.code !== "ENOENT" && error.code !== "ECONNREFUSED");
+		});
+	});
+}
+
 export class PtyHostClient {
 	private readonly decoder = new PtyHostFrameDecoder<PtyHostServerMessage>();
 	private readonly pending = new Map<number, PendingRequest>();

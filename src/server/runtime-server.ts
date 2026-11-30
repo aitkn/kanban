@@ -613,6 +613,25 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		});
 	});
 
+	// sked fork: cleans sessions.json files written before saves dropped other projects' and deleted cards'
+	// sessions (sked_ai#7635). After listen, so browsers are not kept waiting while a large file is parsed.
+	void deps.workspaceRegistry
+		.pruneSavedSessions()
+		.then((results) => {
+			for (const { workspaceId, removedCount, error } of results) {
+				if (error !== null) {
+					deps.warn(`Could not clean the saved sessions of ${workspaceId}. ${error}`);
+				} else if (removedCount > 0) {
+					deps.warn(
+						`Removed ${removedCount} saved sessions of other projects or deleted cards from ${workspaceId}.`,
+					);
+				}
+			}
+		})
+		.catch((error: unknown) => {
+			deps.warn(`Could not clean saved sessions. ${error instanceof Error ? error.message : String(error)}`);
+		});
+
 	const address = server.address();
 	if (!address || typeof address === "string") {
 		throw new Error("Failed to start local server.");

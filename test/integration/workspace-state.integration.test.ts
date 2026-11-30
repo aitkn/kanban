@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -12,6 +12,7 @@ import {
 	loadWorkspaceContext,
 	loadWorkspaceContextById,
 	loadWorkspaceState,
+	pruneWorkspaceSessions,
 	removeWorkspaceIndexEntry,
 	saveWorkspaceState,
 } from "../../src/state/workspace-state";
@@ -416,6 +417,137 @@ describe.sequential("workspace-state integration", () => {
 
 			await expect(listWorkspaceIndexEntries()).rejects.toThrow("index.json");
 			await expect(listWorkspaceIndexEntries()).rejects.toThrow("repoPath");
+		});
+	});
+});
+
+// sked fork: sessions.json holds only its own project's sessions (sked_ai#7635).
+describe.sequential("sked fork: sessions.json is scoped to its project", () => {
+	async function withProject(
+		run: (project: { repoPath: string; workspaceId: string; sessionsPath: string }) => Promise<void>,
+	): Promise<void> {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-sessions-scope-");
+			try {
+				const repoDirectory = join(sandboxRoot, "alpha");
+				mkdirSync(repoDirectory, { recursive: true });
+				initGitRepository(repoDirectory);
+				const context = await loadWorkspaceContext(repoDirectory);
+				mkdirSync(context.statePath, { recursive: true });
+				await run({
+					repoPath: context.repoPath,
+					workspaceId: context.workspaceId,
+					sessionsPath: join(context.statePath, "sessions.json"),
+				});
+			} finally {
+				cleanup();
+			}
+		});
+	}
+
+	function sessionsOf(...taskIds: string[]): Record<string, RuntimeTaskSessionSummary> {
+		return Object.fromEntries(taskIds.map((taskId) => [taskId, createSessionSummary(taskId)]));
+	}
+
+	function readIds(path: string): string[] {
+		return Object.keys(JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>).sort();
+	}
+
+	it("a save drops the sessions of other projects and of deleted cards", async () => {
+		await withProject(async ({ repoPath, sessionsPath }) => {
+			const saved = await saveWorkspaceState(repoPath, {
+				board: createBoard("Task"),
+				sessions: sessionsOf(
+					"task-1",
+					"deleted-card",
+					"__home_agent__:alpha:claude",
+					"__home_agent__:beta:claude",
+					"__detail_terminal__:task-1",
+					"__detail_terminal__:deleted-card",
+				),
+			});
+
+			const expected = ["__detail_terminal__:task-1", "__home_agent__:alpha:claude", "task-1"];
+			expect(readIds(sessionsPath)).toEqual(expected);
+			expect(Object.keys(saved.sessions).sort()).toEqual(expected);
+		});
+	});
+
+	it("a save stays bounded as cards are created and deleted", async () => {
+		await withProject(async ({ repoPath, sessionsPath }) => {
+			let sessions: Record<string, RuntimeTaskSessionSummary> = {};
+			for (let round = 0; round < 5; round += 1) {
+				const board = createBoard("Task");
+				const card = board.columns[0]?.cards[0];
+				if (!card) {
+					throw new Error("Expected a card.");
+				}
+				card.id = `card-${round}`;
+				sessions = { ...sessions, ...sessionsOf(card.id) };
+				await saveWorkspaceState(repoPath, { board, sessions });
+			}
+			expect(readIds(sessionsPath)).toEqual(["card-4"]);
+		});
+	});
+
+	it("a save keeps a live session whose card is gone", async () => {
+		await withProject(async ({ repoPath, sessionsPath }) => {
+			await saveWorkspaceState(
+				repoPath,
+				{ board: createBoard("Task"), sessions: sessionsOf("task-1", "live-orphan", "dead-orphan") },
+				{ liveTaskIds: ["live-orphan"] },
+			);
+			expect(readIds(sessionsPath)).toEqual(["live-orphan", "task-1"]);
+		});
+	});
+
+	it("pruning cleans a bloated file under the same revision, and keeps every protected session", async () => {
+		await withProject(async ({ repoPath, workspaceId, sessionsPath }) => {
+			await saveWorkspaceState(repoPath, { board: createBoard("Task"), sessions: {} });
+			const bloated = sessionsOf("task-1", "live-orphan", "foreign-1", "foreign-2", "__home_agent__:beta:claude");
+			writeFileSync(sessionsPath, JSON.stringify(bloated), "utf8");
+
+			const prune = () => pruneWorkspaceSessions({ workspaceId, repoPath, liveTaskIds: ["live-orphan"] });
+
+			expect(await prune()).toBe(3);
+			expect(readIds(sessionsPath)).toEqual(["live-orphan", "task-1"]);
+			const state = await loadWorkspaceState(repoPath);
+			expect(state.revision).toBe(1);
+			expect(state.sessions["task-1"]).toEqual(bloated["task-1"]);
+
+			expect(await prune()).toBe(0);
+		});
+	});
+
+	it("pruning creates no directory for a project that has no saved state", async () => {
+		await withProject(async ({ repoPath, workspaceId, sessionsPath }) => {
+			rmdirSync(dirname(sessionsPath));
+			expect(await pruneWorkspaceSessions({ workspaceId, repoPath, liveTaskIds: [] })).toBe(0);
+			expect(existsSync(dirname(sessionsPath))).toBe(false);
+		});
+	});
+
+	it("pruning leaves the file alone when there is no board to say whose sessions they are", async () => {
+		await withProject(async ({ repoPath, workspaceId, sessionsPath }) => {
+			writeFileSync(sessionsPath, JSON.stringify(sessionsOf("task-1")), "utf8");
+			expect(await pruneWorkspaceSessions({ workspaceId, repoPath, liveTaskIds: [] })).toBe(0);
+			expect(readIds(sessionsPath)).toEqual(["task-1"]);
+		});
+	});
+
+	it("pruning writes nothing when there is nothing to remove", async () => {
+		await withProject(async ({ repoPath, workspaceId, sessionsPath }) => {
+			const boardPath = join(dirname(sessionsPath), "board.json");
+			writeFileSync(boardPath, JSON.stringify(createBoard("Task")), "utf8");
+			const prune = () => pruneWorkspaceSessions({ workspaceId, repoPath, liveTaskIds: [] });
+
+			expect(await prune()).toBe(0);
+			expect(existsSync(sessionsPath)).toBe(false);
+
+			const unformatted = JSON.stringify(sessionsOf("task-1"));
+			writeFileSync(sessionsPath, unformatted, "utf8");
+			expect(await prune()).toBe(0);
+			expect(readFileSync(sessionsPath, "utf8")).toBe(unformatted);
 		});
 	});
 });
