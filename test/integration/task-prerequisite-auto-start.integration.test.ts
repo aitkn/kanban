@@ -2,7 +2,7 @@
 // The agent is a stand-in `claude` on PATH that just stays alive, so a started card gets a real
 // session and worktree without any credentials.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { delimiter, join, resolve } from "node:path";
@@ -302,6 +302,133 @@ describe.sequential("sked fork: prerequisites across two boards", () => {
 					expect(existsSync(worktreeRoot)).toBe(true);
 					const [worktreeDir] = readdirSync(worktreeRoot);
 					expect(worktreeDir && existsSync(join(worktreeRoot, worktreeDir, "README.md"))).toBe(true);
+				} finally {
+					if (server.connected) {
+						server.send({ type: "kanban.shutdown" });
+					} else {
+						server.kill("SIGINT");
+					}
+					if (!(await waitForExit(server, 10_000))) {
+						server.kill("SIGKILL");
+						await waitForExit(server, 5_000);
+					}
+				}
+			} finally {
+				cleanupRoot();
+				cleanupHome();
+			}
+		},
+	);
+
+	it(
+		"tells a running card's agent once its last prerequisite on either board is done, and reports one with no session",
+		{ timeout: 180_000 },
+		async () => {
+			const { path: home, cleanup: cleanupHome } = createTempDir("kanban-home-ping-");
+			const { path: root, cleanup: cleanupRoot } = createTempDir("kanban-ping-");
+			try {
+				const webPath = createRepository(root, "skedai-web");
+				const dbPath = createRepository(root, "skedai-db");
+				await withHome(home, async () => {
+					await loadWorkspaceContext(webPath);
+					await loadWorkspaceContext(dbPath);
+					// web01 (started below) waits on web02 on its own board and on db001 on the other one.
+					// web03 is In Progress with no session. web04 is a Backlog card that web02 auto-starts.
+					await saveWorkspaceState(webPath, {
+						board: board({
+							backlog: [
+								card("web01", [{ taskId: "web02" }, { taskId: "db001", projectId: "skedai-db" }]),
+								card("web04", [{ taskId: "web02" }]),
+							],
+							in_progress: [card("web03", [{ taskId: "web02" }])],
+							review: [card("web02")],
+						}),
+						sessions: {},
+					});
+					await saveWorkspaceState(dbPath, { board: board({ review: [card("db001")] }), sessions: {} });
+				});
+
+				// A stand-in agent that records everything typed into its terminal, one file per task.
+				const binDir = join(root, "bin");
+				const typedDir = join(root, "typed");
+				mkdirSync(binDir);
+				mkdirSync(typedDir);
+				writeFileSync(
+					join(binDir, "claude"),
+					`#!/bin/sh\nstty -echo 2>/dev/null\nexec cat >> "${typedDir}/$(basename "$(dirname "$PWD")")"\n`,
+					"utf8",
+				);
+				chmodSync(join(binDir, "claude"), 0o755);
+				const typedInto = (taskId: string) => {
+					const path = join(typedDir, taskId);
+					return existsSync(path) ? readFileSync(path, "utf8") : "";
+				};
+
+				const port = String(await getAvailablePort());
+				const env = createGitTestEnv({
+					HOME: home,
+					USERPROFILE: home,
+					KANBAN_RUNTIME_PORT: port,
+					KANBAN_PTY_HOST: "0",
+					PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+				});
+				for (const key of Object.keys(env)) {
+					if (key.startsWith("KANBAN_HOOK_")) {
+						delete env[key];
+					}
+				}
+
+				const server = spawnCli(["--no-open"], webPath, env, { ipc: true });
+				try {
+					await waitForServerStart(server);
+					const started = await runCli(
+						["task", "start", "--task-id", "web01", "--project-path", webPath, "--force"],
+						webPath,
+						env,
+					);
+					expect(started.json).toMatchObject({ ok: true, task: { id: "web01", column: "in_progress" } });
+
+					// 1. web02 finishes. web01 still waits on db001: not told. web04 starts with its own prompt:
+					// not told. web03 has no session: reported, and the move still succeeds.
+					const webDone = await runCli(
+						["task", "done", "--task-id", "web02", "--project-path", webPath],
+						webPath,
+						env,
+					);
+					expect(webDone.exitCode).toBe(0);
+					expect(webDone.json).toMatchObject({
+						ok: true,
+						readyTaskIds: ["web04"],
+						prerequisitesDoneNotifiedTasks: [],
+						prerequisitesDoneNotifyFailedTasks: [
+							{
+								projectId: "skedai-web",
+								taskId: "web03",
+								title: "Task web03",
+								error: "Task session is not running.",
+							},
+						],
+					});
+					const afterWebDone = await withHome(home, () => loadWorkspaceState(webPath));
+					expect(columnOf(afterWebDone.board, "web02")).toBe("trash");
+					expect(columnOf(afterWebDone.board, "web03")).toBe("in_progress");
+
+					// 2. db001 finishes on the other board: web01's agent gets the line, submitted.
+					const dbDone = await runCli(
+						["task", "done", "--task-id", "db001", "--project-path", dbPath],
+						dbPath,
+						env,
+					);
+					expect(dbDone.exitCode).toBe(0);
+					expect(dbDone.json).toMatchObject({
+						ok: true,
+						prerequisitesDoneNotifiedTasks: [{ projectId: "skedai-web", taskId: "web01", title: "Task web01" }],
+						prerequisitesDoneNotifyFailedTasks: [],
+					});
+					const expectedLine =
+						"[kanban] All prerequisites of this card are done: web02, db#db001. Re-check what blocked you and continue.\n";
+					await expect.poll(() => typedInto("web01"), { timeout: 5_000 }).toBe(expectedLine);
+					expect(typedInto("web04")).toBe("");
 				} finally {
 					if (server.connected) {
 						server.send({ type: "kanban.shutdown" });

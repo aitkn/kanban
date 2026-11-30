@@ -71,9 +71,14 @@ export interface UseTaskSessionsResult {
 	fetchTaskWorkspaceInfo: (task: BoardCard) => Promise<RuntimeTaskWorkspaceInfoResponse | null>;
 	/**
 	 * sked fork: after `taskId` moved from Review to Done and the move was saved, has the runtime start
-	 * the cards on other projects' boards that waited on it. Null when the request failed.
+	 * the cards on other projects' boards that waited on it, and tell running cards on any board that it
+	 * was their last open prerequisite. `startingTaskIds` are the cards on this board being auto-started
+	 * because of the move; they are not told. Null when the request failed.
 	 */
-	startCrossProjectDependents: (taskId: string) => Promise<RuntimeCrossProjectAutoStartResponse | null>;
+	startCrossProjectDependents: (
+		taskId: string,
+		startingTaskIds: readonly string[],
+	) => Promise<RuntimeCrossProjectAutoStartResponse | null>;
 }
 
 export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessionsInput): UseTaskSessionsResult {
@@ -290,12 +295,18 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 	);
 
 	const startCrossProjectDependents = useCallback(
-		async (taskId: string): Promise<RuntimeCrossProjectAutoStartResponse | null> => {
+		async (
+			taskId: string,
+			startingTaskIds: readonly string[],
+		): Promise<RuntimeCrossProjectAutoStartResponse | null> => {
 			if (!currentProjectId) {
 				return null;
 			}
 			try {
-				return await getRuntimeTrpcClient(currentProjectId).runtime.startCrossProjectDependents.mutate({ taskId });
+				return await getRuntimeTrpcClient(currentProjectId).runtime.startCrossProjectDependents.mutate({
+					taskId,
+					startingTaskIds: [...startingTaskIds],
+				});
 			} catch (error) {
 				console.error(`[startCrossProjectDependents] ${error instanceof Error ? error.message : String(error)}`);
 				return null;

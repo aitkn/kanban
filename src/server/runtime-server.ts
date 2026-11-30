@@ -16,6 +16,7 @@ import type {
 	RuntimeUpdateStatusResponse,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
+import { resolveProjectShortNames } from "../core/project-short-name";
 import {
 	buildKanbanRuntimeUrl,
 	getKanbanRuntimeHost,
@@ -54,7 +55,9 @@ import { getWebUiDir, normalizeRequestPath, readAsset } from "./assets";
 import { createCrossProjectAutoStarter, moveBacklogTaskToInProgressOnBoard } from "./cross-project-auto-start";
 import { type CrossProjectUnlinkDependencies, unlinkCrossProjectDependent } from "./cross-project-unlink";
 import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
+import { createRunningDependentNotifier } from "./running-dependent-notifier";
 import type { RuntimeStateHub } from "./runtime-state-hub";
+import { submitTaskSessionPrompt } from "./task-session-prompt";
 import { createTaskStartGuard } from "./task-start-guard";
 import { appendTaskStartLog } from "./task-start-log";
 import { createTaskStartSelfCheck } from "./task-start-self-check";
@@ -222,6 +225,33 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		},
 	});
 
+	// sked fork: built once, not per request: it remembers which unblocking each running card was told about.
+	const runningDependentNotifier = createRunningDependentNotifier({
+		loadProjectShortNames: async () => resolveProjectShortNames(await listWorkspaceIndexEntries()),
+		submitPrompt: async (scope, taskId, text) =>
+			await submitTaskSessionPrompt(
+				async (input) => await buildRuntimeApi().sendTaskSessionInput(scope, input),
+				taskId,
+				text,
+			),
+		reportNotice: (notice) => {
+			const card = `"${notice.title}" (${notice.projectName}#${notice.taskId})`;
+			deps.warn(
+				notice.error === null
+					? `Told ${card} that all its prerequisites are done.`
+					: `Could not tell ${card} that all its prerequisites are done: ${notice.error}`,
+			);
+			deps.runtimeStateHub.broadcastPrerequisitesDoneNotice({
+				projectId: notice.projectId,
+				projectName: notice.projectName,
+				taskId: notice.taskId,
+				title: notice.title,
+				delivered: notice.error === null,
+				...(notice.error === null ? {} : { error: notice.error }),
+			});
+		},
+	});
+
 	// sked fork: built once, not per request, so concurrent Review -> Done moves start each card once.
 	const crossProjectAutoStarter = createCrossProjectAutoStarter({
 		loadProjectBoards: deps.workspaceRegistry.loadProjectBoards,
@@ -237,6 +267,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 			void deps.runtimeStateHub.broadcastRuntimeWorkspaceStateUpdated(scope.workspaceId, scope.workspacePath);
 			void deps.runtimeStateHub.broadcastRuntimeProjectsUpdated(scope.workspaceId);
 		},
+		notifyRunningDependents: runningDependentNotifier.notify,
 	});
 	const crossProjectUnlinkDependencies: CrossProjectUnlinkDependencies = {
 		listProjects: listWorkspaceIndexEntries,
@@ -337,6 +368,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 					await crossProjectAutoStarter.startDependents({
 						projectId: workspaceScope.workspaceId,
 						taskId: input.taskId,
+						startingTaskIds: input.startingTaskIds,
 						startTaskSession: runtimeApi.startTaskSession,
 					}),
 				unlinkDependent: async (workspaceScope, input) =>

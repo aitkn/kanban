@@ -110,7 +110,10 @@ function HookHarness({
 	stopTaskSession?: (taskId: string) => Promise<void>;
 	cleanupTaskWorkspace?: (taskId: string) => Promise<unknown>;
 	prerequisites?: PrerequisiteContext;
-	startCrossProjectDependents?: (taskId: string) => Promise<RuntimeCrossProjectAutoStartResponse | null>;
+	startCrossProjectDependents?: (
+		taskId: string,
+		startingTaskIds: readonly string[],
+	) => Promise<RuntimeCrossProjectAutoStartResponse | null>;
 }): null {
 	const [board, setBoard] = useState<BoardData>(() => (boardFactory ? boardFactory() : createBoard()));
 	const actions = useLinkedBacklogTaskActions({
@@ -640,10 +643,15 @@ describe("useLinkedBacklogTaskActions", () => {
 			let latestSnapshot: HookSnapshot | null = null;
 			const kickoffTaskInProgress = vi.fn(async (_task: BoardCard, _taskId: string) => true);
 			const startCrossProjectDependents = vi.fn(
-				async (_taskId: string): Promise<RuntimeCrossProjectAutoStartResponse> => ({
+				async (
+					_taskId: string,
+					_startingTaskIds: readonly string[],
+				): Promise<RuntimeCrossProjectAutoStartResponse> => ({
 					ok: true,
 					startedTasks: [{ projectId: "skedai-web", taskId: "web01", title: "Use the new schema" }],
 					failedTasks: [],
+					notifiedTasks: [],
+					notifyFailedTasks: [],
 				}),
 			);
 			const factory = (): BoardData => {
@@ -695,10 +703,16 @@ describe("useLinkedBacklogTaskActions", () => {
 
 		it("asks the runtime to start waiting cards on other boards after a saved Review to Done move", async () => {
 			const { startCrossProjectDependents } = await moveTask2ToDone(dbTaskIn("in_progress"));
-			expect(startCrossProjectDependents).toHaveBeenCalledWith("task-2");
+			expect(startCrossProjectDependents).toHaveBeenCalledWith("task-2", []);
 			expect(showAppToastMock).toHaveBeenCalledWith(
 				expect.objectContaining({ intent: "success", message: expect.stringContaining('"Use the new schema"') }),
 			);
+		});
+
+		it("names the cards it auto-starts itself, so the runtime does not also message them", async () => {
+			const { kickoffTaskInProgress, startCrossProjectDependents } = await moveTask2ToDone(dbTaskIn("trash"));
+			expect(kickoffTaskInProgress.mock.calls[0]?.[1]).toBe("task-1");
+			expect(startCrossProjectDependents).toHaveBeenCalledWith("task-2", ["task-1"]);
 		});
 
 		it("warns when the runtime could not be asked", async () => {

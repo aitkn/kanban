@@ -96,7 +96,8 @@ export function createCrossProjectTaskLookup(
 	return (projectId, taskId) => tasksByProjectId.get(projectId)?.get(taskId) ?? null;
 }
 
-function findCard(
+/** The card `taskId` on `board` and its column, or null when the board has no such card. */
+export function findCard(
 	board: RuntimeBoardData,
 	taskId: string,
 ): { columnId: RuntimeBoardColumnId; card: RuntimeBoardCard } | null {
@@ -141,29 +142,18 @@ function toOpenPrerequisite(
 	};
 }
 
+/** A prerequisite as its waiting card names it: `projectId` is set for one on another project's board. */
+export interface PrerequisiteRef {
+	taskId: string;
+	projectId?: string;
+}
+
 /**
- * Every prerequisite of `taskId` that still exists and is not Done: same-board ones first, in link
- * order, then cross-project ones in `dependsOn` order. Empty when the card may start.
+ * Every prerequisite `taskId` names, Done or not: same-board ones first (live links on the waiting side,
+ * then `dependsOn` entries), then cross-project ones in `dependsOn` order, without duplicates.
  */
-export function listOpenPrerequisites(
-	board: RuntimeBoardData,
-	taskId: string,
-	context: PrerequisiteContext,
-): OpenPrerequisite[] {
-	const open: OpenPrerequisite[] = [];
-	for (const prerequisiteId of collectSameBoardPrerequisiteIds(board, taskId)) {
-		const found = findCard(board, prerequisiteId);
-		const status = found
-			? {
-					columnId: resolveLiveTaskColumnId(found.columnId, context.sessions?.[prerequisiteId]),
-					title: found.card.title,
-				}
-			: null;
-		const prerequisite = toOpenPrerequisite({ taskId: prerequisiteId }, status);
-		if (prerequisite) {
-			open.push(prerequisite);
-		}
-	}
+export function listPrerequisiteRefs(board: RuntimeBoardData, taskId: string): PrerequisiteRef[] {
+	const refs: PrerequisiteRef[] = collectSameBoardPrerequisiteIds(board, taskId).map((id) => ({ taskId: id }));
 	const seenCrossProjectRefs = new Set<string>();
 	for (const ref of findCard(board, taskId)?.card.dependsOn ?? []) {
 		if (ref.projectId === undefined) {
@@ -174,12 +164,41 @@ export function listOpenPrerequisites(
 			continue;
 		}
 		seenCrossProjectRefs.add(key);
-		const prerequisite = toOpenPrerequisite(ref, context.lookupCrossProjectTask(ref.projectId, ref.taskId));
-		if (prerequisite) {
-			open.push(prerequisite);
-		}
+		refs.push({ taskId: ref.taskId, projectId: ref.projectId });
 	}
-	return open;
+	return refs;
+}
+
+function resolvePrerequisiteStatus(
+	board: RuntimeBoardData,
+	ref: PrerequisiteRef,
+	context: PrerequisiteContext,
+): CrossProjectTaskStatus | null {
+	if (ref.projectId !== undefined) {
+		return context.lookupCrossProjectTask(ref.projectId, ref.taskId);
+	}
+	const found = findCard(board, ref.taskId);
+	return found
+		? {
+				columnId: resolveLiveTaskColumnId(found.columnId, context.sessions?.[ref.taskId]),
+				title: found.card.title,
+			}
+		: null;
+}
+
+/**
+ * Every prerequisite of `taskId` that still exists and is not Done: same-board ones first, in link
+ * order, then cross-project ones in `dependsOn` order. Empty when the card may start.
+ */
+export function listOpenPrerequisites(
+	board: RuntimeBoardData,
+	taskId: string,
+	context: PrerequisiteContext,
+): OpenPrerequisite[] {
+	return listPrerequisiteRefs(board, taskId).flatMap((ref) => {
+		const prerequisite = toOpenPrerequisite(ref, resolvePrerequisiteStatus(board, ref, context));
+		return prerequisite ? [prerequisite] : [];
+	});
 }
 
 export function isTaskBlockedByPrerequisites(
@@ -200,4 +219,39 @@ export function findBacklogTasksWaitingOnCrossProjectTask(
 	return (backlog?.cards ?? [])
 		.filter((card) => (card.dependsOn ?? []).some((ref) => ref.projectId === projectId && ref.taskId === taskId))
 		.map((card) => card.id);
+}
+
+/**
+ * Cards on `board` that are already running (In Progress or Review) and that `finished` just left blocked
+ * by nothing: each names `finished` among its prerequisites and has no open prerequisite left, on any
+ * board. `finished` is relative to `board`: no `projectId` for a card on this board. Backlog cards are
+ * not included (they auto-start instead), nor Done ones. The columns are the board's own, without
+ * `resolveLiveTaskColumnId`, so a card whose agent exited is still found and can be reported.
+ */
+export function findRunningTasksUnblockedBy(
+	board: RuntimeBoardData,
+	finished: PrerequisiteRef,
+	context: PrerequisiteContext,
+): string[] {
+	const isFinished = (ref: PrerequisiteRef) => ref.taskId === finished.taskId && ref.projectId === finished.projectId;
+	return board.columns
+		.filter((column) => column.id === "in_progress" || column.id === "review")
+		.flatMap((column) => column.cards)
+		.filter(
+			(card) =>
+				listPrerequisiteRefs(board, card.id).some(isFinished) &&
+				listOpenPrerequisites(board, card.id, context).length === 0,
+		)
+		.map((card) => card.id);
+}
+
+/**
+ * The first words of the message a running card's agent gets when its last prerequisite is done. The
+ * sked_ai card protocol matches on them, so they must not change.
+ */
+export const PREREQUISITES_DONE_MESSAGE_PREFIX = "[kanban] All prerequisites of this card are done:";
+
+/** The message a running card's agent gets; `refs` are its prerequisites as `task list` shows them. */
+export function formatPrerequisitesDoneMessage(refs: readonly string[]): string {
+	return `${PREREQUISITES_DONE_MESSAGE_PREFIX} ${refs.join(", ")}. Re-check what blocked you and continue.`;
 }

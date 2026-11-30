@@ -90,6 +90,15 @@ describe("renderAppendSystemPrompt", () => {
 		expect(rendered).toContain("If `--task-id` is in progress or in review, `dependency` is null");
 	});
 
+	it("tells the agent the exact line a running task gets when its last prerequisite is done", () => {
+		const rendered = renderAppendSystemPrompt("kanban");
+		expect(rendered).toContain(
+			"`[kanban] All prerequisites of this card are done: <ref>, <ref>. Re-check what blocked you and continue.`",
+		);
+		expect(rendered).toContain("`prerequisitesDoneNotifyFailedTasks`");
+		expect(rendered).not.toContain("nothing tells it when");
+	});
+
 	it("renders Kanban sidebar guidance and command reference", () => {
 		const rendered = renderAppendSystemPrompt("kanban");
 		expect(rendered).toContain("Kanban sidebar agent");

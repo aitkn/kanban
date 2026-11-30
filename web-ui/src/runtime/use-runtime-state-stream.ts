@@ -1,5 +1,6 @@
 import { useEffect, useReducer } from "react";
 
+import { showPrerequisitesDoneNoticeToast } from "@/runtime/prerequisites-done-notice";
 import type {
 	RuntimeClineMcpServerAuthStatus,
 	RuntimeProjectSummary,
@@ -443,6 +444,11 @@ export function useRuntimeStateStream(requestedWorkspaceId: string | null): UseR
 							type: "task_ready_for_review",
 							payload,
 						});
+						return;
+					}
+					if (payload.type === "prerequisites_done_notice") {
+						// Every project's browser gets it: the card may be on a board this one is not showing.
+						showPrerequisitesDoneNoticeToast(payload);
 						return;
 					}
 					if (payload.type === "mcp_auth_updated") {
