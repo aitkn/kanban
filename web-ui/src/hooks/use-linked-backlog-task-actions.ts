@@ -133,9 +133,7 @@ export function useLinkedBacklogTaskActions({
 							? "Link already exists."
 							: result.reason === "trash_task"
 								? "Links cannot include done tasks."
-								: result.reason === "non_backlog"
-									? "Links must include at least one Backlog task."
-									: "Could not create link.";
+								: "Could not create link.";
 				showAppToast({
 					intent: "warning",
 					icon: "warning-sign",

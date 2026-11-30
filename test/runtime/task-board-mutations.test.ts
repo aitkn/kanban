@@ -4,6 +4,7 @@ import { type RuntimeBoardColumnId, type RuntimeBoardData, runtimeBoardDataSchem
 import {
 	addTaskDependency,
 	addTaskToColumn,
+	canAddTaskDependency,
 	countPendingPrerequisites,
 	deleteTasksFromBoard,
 	moveTaskToColumn,
@@ -11,8 +12,10 @@ import {
 	recordTaskPrerequisite,
 	removeTaskDependency,
 	removeTaskPrerequisite,
+	type TaskLinkDirection,
 	trashTaskAndGetReadyLinkedTaskIds,
 	updateTask,
+	updateTaskDependencies,
 } from "../../src/core/task-board-mutations";
 import { NO_CROSS_PROJECT_TASKS, type PrerequisiteContext } from "../../src/core/task-prerequisites";
 
@@ -916,6 +919,240 @@ describe("dependsOn (sked fork: persistent prerequisite record)", () => {
 			card.dependsOn = [{ taskId: "c64f9", projectId: "skedai-db" }];
 
 			expect(removeTaskPrerequisite(board, "waiting", "c64f9")).toEqual({ removed: false, reason: "not_linked" });
+		});
+	});
+});
+
+describe("sked fork: linking cards that are already running", () => {
+	type OpenColumn = "backlog" | "in_progress" | "review";
+	const OPEN_COLUMNS: OpenColumn[] = ["backlog", "in_progress", "review"];
+	const COMBINATIONS = OPEN_COLUMNS.flatMap((first) => OPEN_COLUMNS.map((second) => [first, second] as const));
+
+	function dependsOnOf(board: RuntimeBoardData, taskId: string) {
+		const card = board.columns.flatMap((column) => column.cards).find((candidate) => candidate.id === taskId);
+		if (!card) {
+			throw new Error(`Task ${taskId} not found.`);
+		}
+		return card.dependsOn ?? [];
+	}
+
+	function columnOf(board: RuntimeBoardData, taskId: string): RuntimeBoardColumnId | undefined {
+		return board.columns.find((column) => column.cards.some((card) => card.id === taskId))?.id;
+	}
+
+	function linkIn(
+		board: RuntimeBoardData,
+		firstTaskId: string,
+		secondTaskId: string,
+		direction: TaskLinkDirection,
+	): RuntimeBoardData {
+		const linked = addTaskDependency(board, firstTaskId, secondTaskId, direction);
+		if (!linked.added) {
+			throw new Error(`Expected link ${firstTaskId} -> ${secondTaskId}, got ${linked.reason}.`);
+		}
+		return linked.board;
+	}
+
+	/** Every way a saved board is normalised when it is read or written. */
+	function normalise(board: RuntimeBoardData): RuntimeBoardData {
+		return recordLinkedPrerequisites(updateTaskDependencies(board));
+	}
+
+	describe("as given (kanban task link): the first card depends on the second, in any columns", () => {
+		it.each(COMBINATIONS)("waiting card in %s, prerequisite in %s", (waitingColumn, prerequisiteColumn) => {
+			const board = boardWithTasks([
+				["waiting", waitingColumn],
+				["prereq", prerequisiteColumn],
+			]);
+
+			const linked = addTaskDependency(board, "waiting", "prereq", "as_given");
+
+			expect(linked.added).toBe(true);
+			expect(linked.link).toEqual({ waitingTaskId: "waiting", prerequisiteTaskId: "prereq" });
+			expect(dependsOnOf(linked.board, "waiting")).toEqual([{ taskId: "prereq" }]);
+			expect(dependsOnOf(linked.board, "prereq")).toEqual([]);
+			if (waitingColumn === "backlog") {
+				expect(linked.dependency).toMatchObject({ fromTaskId: "waiting", toTaskId: "prereq" });
+				expect(linked.board.dependencies).toEqual([linked.dependency]);
+			} else {
+				// Only a Backlog card gets the live link that would auto-start it.
+				expect(linked.dependency).toBeUndefined();
+				expect(linked.board.dependencies).toEqual([]);
+			}
+			// Reading the board back neither drops, flips nor mirrors the link.
+			expect(normalise(linked.board)).toBe(linked.board);
+			expect(canAddTaskDependency(linked.board, "waiting", "prereq", "as_given")).toBe(false);
+			expect(addTaskDependency(linked.board, "waiting", "prereq", "as_given")).toMatchObject({
+				added: false,
+				reason: "duplicate",
+			});
+		});
+	});
+
+	describe("backlog waits (the web UI's link gesture)", () => {
+		it.each(COMBINATIONS)("first card in %s, second card in %s", (firstColumn, secondColumn) => {
+			const board = boardWithTasks([
+				["first", firstColumn],
+				["second", secondColumn],
+			]);
+			// Unchanged upstream: with only the second card in Backlog, that card waits on the other.
+			const reoriented = firstColumn !== "backlog" && secondColumn === "backlog";
+			const waiting = reoriented ? "second" : "first";
+			const prerequisite = reoriented ? "first" : "second";
+
+			expect(canAddTaskDependency(board, "first", "second")).toBe(true);
+			const linked = addTaskDependency(board, "first", "second");
+
+			expect(linked.added).toBe(true);
+			expect(linked.link).toEqual({ waitingTaskId: waiting, prerequisiteTaskId: prerequisite });
+			expect(dependsOnOf(linked.board, waiting)).toEqual([{ taskId: prerequisite }]);
+			expect(dependsOnOf(linked.board, prerequisite)).toEqual([]);
+			expect(linked.board.dependencies).toHaveLength(columnOf(board, waiting) === "backlog" ? 1 : 0);
+			expect(normalise(linked.board)).toBe(linked.board);
+			expect(canAddTaskDependency(linked.board, "first", "second")).toBe(false);
+		});
+	});
+
+	it("still refuses a done card, the same card twice and a missing card", () => {
+		const board = boardWithTasks([
+			["running", "in_progress"],
+			["done", "trash"],
+		]);
+		for (const direction of ["as_given", "backlog_waits"] as const) {
+			expect(addTaskDependency(board, "running", "done", direction)).toMatchObject({
+				added: false,
+				reason: "trash_task",
+			});
+			expect(addTaskDependency(board, "done", "running", direction)).toMatchObject({
+				added: false,
+				reason: "trash_task",
+			});
+			expect(addTaskDependency(board, "running", "running", direction)).toMatchObject({ reason: "same_task" });
+			expect(addTaskDependency(board, "running", "nope", direction)).toMatchObject({ reason: "missing_task" });
+			expect(canAddTaskDependency(board, "running", "done", direction)).toBe(false);
+		}
+	});
+
+	it.each(["in_progress", "review"] as const)(
+		"never starts or moves a waiting card in %s when its prerequisite finishes",
+		(waitingColumn) => {
+			const board = linkIn(
+				boardWithTasks([
+					["waiting", waitingColumn],
+					["prereq", "review"],
+				]),
+				"waiting",
+				"prereq",
+				"as_given",
+			);
+
+			const trashed = trashTaskAndGetReadyLinkedTaskIds(board, "prereq", SAME_BOARD_ONLY);
+
+			expect(trashed.moved).toBe(true);
+			expect(trashed.readyTaskIds).toEqual([]);
+			expect(columnOf(trashed.board, "waiting")).toBe(waitingColumn);
+			expect(dependsOnOf(trashed.board, "waiting")).toEqual([{ taskId: "prereq" }]);
+		},
+	);
+
+	it("never flips the link while either card moves between columns", () => {
+		let board = linkIn(
+			boardWithTasks([
+				["waiting", "in_progress"],
+				["prereq", "backlog"],
+			]),
+			"waiting",
+			"prereq",
+			"as_given",
+		);
+		const moves: Array<[string, RuntimeBoardColumnId]> = [
+			["prereq", "in_progress"],
+			["waiting", "review"],
+			["prereq", "review"],
+			["waiting", "in_progress"],
+		];
+		for (const [taskId, column] of moves) {
+			board = normalise(moveTaskToColumn(board, taskId, column).board);
+			expect(board.dependencies).toEqual([]);
+			expect(dependsOnOf(board, "waiting")).toEqual([{ taskId: "prereq" }]);
+			expect(dependsOnOf(board, "prereq")).toEqual([]);
+		}
+	});
+
+	it("blocks and later auto-starts the waiting card once it is moved back to Backlog, like any Backlog card", () => {
+		const linked = linkIn(
+			boardWithTasks([
+				["waiting", "in_progress"],
+				["prereq", "review"],
+			]),
+			"waiting",
+			"prereq",
+			"as_given",
+		);
+		const backInBacklog = moveTaskToColumn(linked, "waiting", "backlog").board;
+
+		expect(countPendingPrerequisites(backInBacklog, "waiting", SAME_BOARD_ONLY)).toBe(1);
+		expect(trashTaskAndGetReadyLinkedTaskIds(backInBacklog, "prereq", SAME_BOARD_ONLY).readyTaskIds).toEqual([
+			"waiting",
+		]);
+	});
+
+	it("is removed by unlinking the two task IDs, in the waiting card's order only", () => {
+		const board = linkIn(
+			boardWithTasks([
+				["waiting", "review"],
+				["prereq", "in_progress"],
+			]),
+			"waiting",
+			"prereq",
+			"as_given",
+		);
+
+		expect(removeTaskPrerequisite(board, "prereq", "waiting")).toEqual({ removed: false, reason: "not_linked" });
+		const unlinked = removeTaskPrerequisite(board, "waiting", "prereq");
+		if (!unlinked.removed) {
+			throw new Error(`Expected the link to be removed, got ${unlinked.reason}.`);
+		}
+		expect(dependsOnOf(unlinked.board, "waiting")).toEqual([]);
+		expect(unlinked.board.dependencies).toEqual([]);
+	});
+
+	describe("a running card that a Backlog card already waits on", () => {
+		// The web UI's gesture made the Backlog card wait on the running one; the running card's agent
+		// then finds out it needs the Backlog card too.
+		function boardWithBothLinks(): { before: RuntimeBoardData; after: RuntimeBoardData } {
+			const before = linkIn(
+				boardWithTasks([
+					["running", "in_progress"],
+					["queued", "backlog"],
+				]),
+				"running",
+				"queued",
+				"backlog_waits",
+			);
+			expect(before.dependencies).toEqual([expect.objectContaining({ fromTaskId: "queued", toTaskId: "running" })]);
+			return { before, after: linkIn(before, "running", "queued", "as_given") };
+		}
+
+		it("records the running card's dependency without touching the Backlog card's live link", () => {
+			const { before, after } = boardWithBothLinks();
+
+			expect(after.dependencies).toEqual(before.dependencies);
+			expect(dependsOnOf(after, "running")).toEqual([{ taskId: "queued" }]);
+			expect(dependsOnOf(after, "queued")).toEqual([{ taskId: "running" }]);
+			expect(normalise(after)).toBe(after);
+		});
+
+		it("unlinks each direction on its own", () => {
+			const { before, after } = boardWithBothLinks();
+
+			const unlinked = removeTaskPrerequisite(after, "running", "queued");
+			if (!unlinked.removed) {
+				throw new Error(`Expected the link to be removed, got ${unlinked.reason}.`);
+			}
+			expect(unlinked.board.dependencies).toEqual(before.dependencies);
+			expect(dependsOnOf(unlinked.board, "running")).toEqual([]);
+			expect(dependsOnOf(unlinked.board, "queued")).toEqual([{ taskId: "running" }]);
 		});
 	});
 });

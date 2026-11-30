@@ -81,10 +81,32 @@ export interface RuntimeUpdateTaskResult {
 	updated: boolean;
 }
 
+/** sked fork: a same-board link: `waitingTaskId` depends on `prerequisiteTaskId`. */
+export interface RuntimeTaskLink {
+	waitingTaskId: string;
+	prerequisiteTaskId: string;
+}
+
+/**
+ * sked fork: which card waits when the two cards passed to `addTaskDependency` are in different
+ * columns and only the second one is in Backlog. Every other case is the same for both: two Backlog
+ * cards, or a Backlog first card, keep the order given (the first waits on the second), and two cards
+ * outside Backlog do too.
+ * - `backlog_waits` (the web UI's link gesture, as upstream): the Backlog card waits on the other.
+ * - `as_given` (`kanban task link`): the first card waits on the second, in whatever column it is.
+ */
+export type TaskLinkDirection = "backlog_waits" | "as_given";
+
 export interface RuntimeAddTaskDependencyResult {
 	board: RuntimeBoardData;
 	added: boolean;
-	reason?: "missing_task" | "same_task" | "duplicate" | "trash_task" | "non_backlog";
+	reason?: "missing_task" | "same_task" | "duplicate" | "trash_task";
+	/** sked fork: which card now depends on which; set whenever the link was added. */
+	link?: RuntimeTaskLink;
+	/**
+	 * The live link that auto-starts the waiting card once its prerequisites are done. sked fork: set
+	 * only when the waiting card is in Backlog; any other waiting card gets just its `dependsOn` entry.
+	 */
 	dependency?: RuntimeBoardDependency;
 }
 
@@ -330,7 +352,7 @@ function resolveDependencyEndpoints(
 			backlogTaskId: string;
 			linkedTaskId: string;
 	  }
-	| { reason: RuntimeAddTaskDependencyResult["reason"] } {
+	| { reason: "missing_task" | "trash_task" | "non_backlog" } {
 	const firstColumnId = getTaskColumnId(board, firstTaskId);
 	const secondColumnId = getTaskColumnId(board, secondTaskId);
 	if (!firstColumnId || !secondColumnId) {
@@ -514,58 +536,89 @@ export function getTaskColumnId(board: RuntimeBoardData, taskId: string): Runtim
 	return found ? found.columnId : null;
 }
 
+type NewTaskLink = RuntimeTaskLink & {
+	/** The waiting card is in Backlog, so the link also gets the live entry that auto-starts it. */
+	live: boolean;
+};
+
+/**
+ * sked fork: the link `addTaskDependency` would add, or why it cannot. Upstream allowed a link only
+ * when a Backlog card could wait on it. A card that is already running often finds out it depends on
+ * another card, so any two cards that are not Done can be linked. Only a Backlog waiting card gets a
+ * live `board.dependencies` entry: that entry exists to auto-start its card, and `updateTaskDependencies`
+ * drops or flips any entry whose waiting card is not in Backlog. Any other waiting card gets only its
+ * `dependsOn` entry, which shows the link on both cards and never starts or blocks a running card.
+ */
+function resolveNewTaskLink(
+	board: RuntimeBoardData,
+	firstTaskId: string,
+	secondTaskId: string,
+	direction: TaskLinkDirection,
+): NewTaskLink | { reason: NonNullable<RuntimeAddTaskDependencyResult["reason"]> } {
+	if (!firstTaskId || !secondTaskId) {
+		return { reason: "missing_task" };
+	}
+	if (firstTaskId === secondTaskId) {
+		return { reason: "same_task" };
+	}
+	const endpoints = resolveDependencyEndpoints(board, firstTaskId, secondTaskId);
+	if ("reason" in endpoints) {
+		if (endpoints.reason !== "non_backlog") {
+			return { reason: endpoints.reason };
+		}
+	} else if (direction === "backlog_waits" || endpoints.backlogTaskId === firstTaskId) {
+		return hasDependencyPair(board, endpoints.backlogTaskId, endpoints.linkedTaskId)
+			? { reason: "duplicate" }
+			: { waitingTaskId: endpoints.backlogTaskId, prerequisiteTaskId: endpoints.linkedTaskId, live: true };
+	}
+	// The first card waits and is not in Backlog.
+	return hasRecordedPrerequisite(board, firstTaskId, secondTaskId)
+		? { reason: "duplicate" }
+		: { waitingTaskId: firstTaskId, prerequisiteTaskId: secondTaskId, live: false };
+}
+
+/**
+ * Links two cards on the same board so that one depends on the other; `direction` says which (see
+ * `TaskLinkDirection`). The waiting card records the prerequisite in its `dependsOn`
+ * (`recordTaskPrerequisite`); a Backlog waiting card also gets a live link (`resolveNewTaskLink`).
+ */
 export function addTaskDependency(
 	board: RuntimeBoardData,
 	firstTaskId: string,
 	secondTaskId: string,
+	direction: TaskLinkDirection = "backlog_waits",
 ): RuntimeAddTaskDependencyResult {
-	const normalizedFirstTaskId = firstTaskId.trim();
-	const normalizedSecondTaskId = secondTaskId.trim();
-	if (!normalizedFirstTaskId || !normalizedSecondTaskId) {
-		return { board, added: false, reason: "missing_task" };
-	}
-	if (normalizedFirstTaskId === normalizedSecondTaskId) {
-		return { board, added: false, reason: "same_task" };
-	}
-	const resolved = resolveDependencyEndpoints(board, normalizedFirstTaskId, normalizedSecondTaskId);
+	const resolved = resolveNewTaskLink(board, firstTaskId.trim(), secondTaskId.trim(), direction);
 	if ("reason" in resolved) {
 		return { board, added: false, reason: resolved.reason };
 	}
-	if (hasDependencyPair(board, resolved.backlogTaskId, resolved.linkedTaskId)) {
-		return { board, added: false, reason: "duplicate" };
+	const { waitingTaskId, prerequisiteTaskId } = resolved;
+	const link: RuntimeTaskLink = { waitingTaskId, prerequisiteTaskId };
+	const recorded = recordTaskPrerequisite(board, waitingTaskId, prerequisiteTaskId);
+	if (!resolved.live) {
+		return { board: recorded, added: true, link };
 	}
 	const dependency: RuntimeBoardDependency = {
 		id: createDependencyId(),
-		fromTaskId: resolved.backlogTaskId,
-		toTaskId: resolved.linkedTaskId,
+		fromTaskId: waitingTaskId,
+		toTaskId: prerequisiteTaskId,
 		createdAt: Date.now(),
 	};
 	return {
-		// sked fork: also record the prerequisite on the waiting card, see recordTaskPrerequisite.
-		board: recordTaskPrerequisite(
-			{
-				...board,
-				dependencies: [...board.dependencies, dependency],
-			},
-			dependency.fromTaskId,
-			dependency.toTaskId,
-		),
+		board: { ...recorded, dependencies: [...recorded.dependencies, dependency] },
 		added: true,
+		link,
 		dependency,
 	};
 }
 
-export function canAddTaskDependency(board: RuntimeBoardData, firstTaskId: string, secondTaskId: string): boolean {
-	const normalizedFirstTaskId = firstTaskId.trim();
-	const normalizedSecondTaskId = secondTaskId.trim();
-	if (!normalizedFirstTaskId || !normalizedSecondTaskId || normalizedFirstTaskId === normalizedSecondTaskId) {
-		return false;
-	}
-	const resolved = resolveDependencyEndpoints(board, normalizedFirstTaskId, normalizedSecondTaskId);
-	if ("reason" in resolved) {
-		return false;
-	}
-	return !hasDependencyPair(board, resolved.backlogTaskId, resolved.linkedTaskId);
+export function canAddTaskDependency(
+	board: RuntimeBoardData,
+	firstTaskId: string,
+	secondTaskId: string,
+	direction: TaskLinkDirection = "backlog_waits",
+): boolean {
+	return !("reason" in resolveNewTaskLink(board, firstTaskId.trim(), secondTaskId.trim(), direction));
 }
 
 export function removeTaskDependency(board: RuntimeBoardData, dependencyId: string): RuntimeRemoveTaskDependencyResult {

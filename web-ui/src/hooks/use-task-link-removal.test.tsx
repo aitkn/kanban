@@ -118,6 +118,24 @@ describe("sked fork: useTaskLinkRemoval", () => {
 		expect(dependsOnOf(latest?.board as BoardData, "wait1")).toEqual([]);
 	});
 
+	it("removes a link between two running cards, which has only its dependsOn entry", async () => {
+		const linked = addTaskDependency(
+			board({ in_progress: [card("wait1")], review: [card("pre1")] }),
+			"wait1",
+			"pre1",
+		);
+		expect(linked.added).toBe(true);
+		expect(linked.board.dependencies).toEqual([]);
+
+		const { remove } = await renderWith(linked.board);
+		await act(async () => {
+			remove({ kind: "this_board", waitingTaskId: "wait1", prerequisite: { taskId: "pre1" } });
+		});
+
+		expect(dependsOnOf(latest?.board as BoardData, "wait1")).toEqual([]);
+		expect(latest?.board.dependencies).toEqual([]);
+	});
+
 	it("removes a cross-project prerequisite held on this board, and only that one", async () => {
 		const { remove } = await renderWith(
 			board({

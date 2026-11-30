@@ -465,9 +465,6 @@ function getLinkFailureMessage(reason: RuntimeAddTaskDependencyResult["reason"])
 	if (reason === "trash_task") {
 		return "Links cannot include done tasks.";
 	}
-	if (reason === "non_backlog") {
-		return "Links require at least one backlog task.";
-	}
 	return "One or both tasks could not be found.";
 }
 
@@ -689,9 +686,11 @@ async function linkTasks(input: {
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
 	const workspaceId = await ensureRuntimeWorkspace(workspaceRepoPath);
 	const runtimeClient = createRuntimeTrpcClient(workspaceId);
-	const dependency = await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (runtimeState) => {
-		const linked = addTaskDependency(runtimeState.board, input.taskId, input.linkedTaskId);
-		if (!linked.added || !linked.dependency) {
+	const linkRecord = await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (runtimeState) => {
+		// sked fork: --task-id depends on --linked-task-id in any column, as the caller ordered them. A
+		// running card often finds out mid-work that it needs another card; `dependency` is null then.
+		const linked = addTaskDependency(runtimeState.board, input.taskId, input.linkedTaskId, "as_given");
+		if (!linked.added || !linked.link) {
 			throw new Error(getLinkFailureMessage(linked.reason));
 		}
 
@@ -699,15 +698,24 @@ async function linkTasks(input: {
 			...runtimeState,
 			board: linked.board,
 		};
+		const { prerequisiteTaskId } = linked.link;
 		return {
 			board: linked.board,
-			value: formatDependencyRecord(nextState, linked.dependency),
+			value: {
+				taskId: linked.link.waitingTaskId,
+				dependsOn: {
+					taskId: prerequisiteTaskId,
+					ref: prerequisiteTaskId,
+					column: getTaskColumnId(linked.board, prerequisiteTaskId),
+				},
+				dependency: linked.dependency ? formatDependencyRecord(nextState, linked.dependency) : null,
+			},
 		};
 	});
 	return {
 		ok: true,
 		workspacePath: workspaceRepoPath,
-		dependency,
+		...linkRecord,
 	};
 }
 
@@ -1439,8 +1447,8 @@ export function registerTaskCommand(program: Command): void {
 	task
 		.command("link")
 		.description("Link two tasks so one task waits on another.")
-		.requiredOption("--task-id <id>", "One of the two task IDs to link.")
-		.requiredOption("--linked-task-id <id>", "The other task ID to link.")
+		.requiredOption("--task-id <id>", "The task that depends on --linked-task-id.")
+		.requiredOption("--linked-task-id <id>", "The task that --task-id depends on (its prerequisite).")
 		.option("--project-path <path>", "Workspace path. Defaults to current directory workspace.")
 		.option(
 			"--linked-project-path <path>",
@@ -1452,15 +1460,16 @@ export function registerTaskCommand(program: Command): void {
 			[
 				"",
 				"Dependency direction:",
-				"  If both linked tasks are in backlog, Kanban preserves the order you pass:",
-				"  --task-id waits on --linked-task-id. On the board, --task-id lists",
-				"  --linked-task-id among its prerequisite chips, and --linked-task-id lists",
-				'  --task-id under "Needed by".',
-				"  Once only one linked task remains in backlog, Kanban reorients the saved link",
-				"  so the backlog task is the waiting dependent task and the other task is the",
-				"  prerequisite.",
-				"  A backlog task can wait on several prerequisites. It becomes ready to start",
-				"  only when the last of them finishes review and moves to done.",
+				"  --task-id depends on --linked-task-id, in the order you pass them, whatever",
+				"  column either task is in; neither may be done. The link is listed in",
+				"  --task-id's dependsOn. On the board, --task-id lists --linked-task-id among",
+				'  its prerequisite chips, and --linked-task-id lists --task-id under "Needed by".',
+				"  If --task-id is in backlog, the link also waits to start it (the output's",
+				'  "dependency"): a backlog task can wait on several prerequisites, and it starts',
+				"  when the last of them finishes review and moves to done.",
+				"  If --task-id is already in progress or in review, the link only records that",
+				'  it depends on --linked-task-id ("dependency" is null): nothing is started,',
+				"  stopped or notified when --linked-task-id finishes.",
 				"",
 				"Cross-project links:",
 				"  With --linked-project-path (or --linked-project-id), --task-id depends on",
