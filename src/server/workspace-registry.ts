@@ -9,12 +9,14 @@ import type {
 	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
+import { selectProjectSessions } from "../core/project-sessions";
 import { resolveProjectShortNames } from "../core/project-short-name";
 import {
 	listWorkspaceIndexEntries,
 	loadWorkspaceBoardById,
 	loadWorkspaceContext,
 	loadWorkspaceState,
+	pruneWorkspaceSessions,
 	type RuntimeWorkspaceIndexEntry,
 	removeWorkspaceIndexEntry,
 	removeWorkspaceStateFiles,
@@ -74,6 +76,13 @@ export interface RemovedWorkspaceNotice {
 	message: string;
 }
 
+/** sked fork: what `pruneSavedSessions` did to one project's sessions.json. */
+export interface PrunedSavedSessions {
+	workspaceId: string;
+	removedCount: number;
+	error: string | null;
+}
+
 export interface WorkspaceRegistry {
 	getActiveWorkspaceId: () => string | null;
 	getActiveWorkspacePath: () => string | null;
@@ -86,6 +95,8 @@ export interface WorkspaceRegistry {
 	ensureTerminalManagerForWorkspace: (workspaceId: string, repoPath: string) => Promise<TerminalSessionManager>;
 	/** sked fork: writes every project's pending live session states now (see live-session-states). */
 	flushLiveSessionStates: () => Promise<void>;
+	/** sked fork: removes other projects' and deleted cards' sessions from every project's sessions.json. */
+	pruneSavedSessions: () => Promise<PrunedSavedSessions[]>;
 	setActiveWorkspace: (workspaceId: string, repoPath: string) => Promise<void>;
 	clearActiveWorkspace: () => void;
 	disposeWorkspace: (
@@ -258,6 +269,17 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		return terminalManagersByWorkspaceId.get(workspaceId) ?? null;
 	};
 
+	// sked fork: the project's tasks the PTY host still runs an agent or shell for and this runtime has not
+	// attached yet. Null when the host could not be asked, so nobody takes silence for "none".
+	const listDetachedTaskIds = async (workspaceId: string): Promise<string[] | null> => {
+		try {
+			const detached = (await deps.ptyBackend?.listDetachedSessions(workspaceId)) ?? [];
+			return detached.map((session) => session.taskId);
+		} catch {
+			return null;
+		}
+	};
+
 	const ensureTerminalManagerForWorkspace = async (
 		workspaceId: string,
 		repoPath: string,
@@ -280,14 +302,32 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 			// sessions is newer whenever a turn ended after that save, and reattach keeps the state it finds.
 			const liveSessionStatesPath = getLiveSessionStatesPath(workspaceId);
 			const liveSessionStates = await readLiveSessionStates(liveSessionStatesPath);
+			const detachedTaskIds = await listDetachedTaskIds(workspaceId);
 			try {
 				const existingWorkspace = await loadWorkspaceState(repoPath);
-				manager.hydrateFromRecord(overlayLiveSessionStates(existingWorkspace.sessions, liveSessionStates));
+				const savedSessions = overlayLiveSessionStates(existingWorkspace.sessions, liveSessionStates);
+				// A session about to be reattached keeps its state even when its card is gone.
+				manager.hydrateFromRecord(
+					detachedTaskIds === null
+						? savedSessions
+						: selectProjectSessions(savedSessions, {
+								workspaceId,
+								repoPath,
+								board: existingWorkspace.board,
+								liveTaskIds: [...detachedTaskIds, ...Object.keys(liveSessionStates)],
+							}),
+				);
 			} catch {
 				// Workspace state will be created on demand.
 				manager.hydrateFromRecord(liveSessionStates);
 			}
 			await manager.reattachDetachedSessions();
+			const liveTaskIds = new Set(manager.listLiveSummaries().map((summary) => summary.taskId));
+			manager.protectSessions(
+				detachedTaskIds === null
+					? manager.listSummaries().map((summary) => summary.taskId)
+					: detachedTaskIds.filter((taskId) => !liveTaskIds.has(taskId)),
+			);
 			const liveSessionStateWriter = createLiveSessionStateWriter({
 				listLiveSummaries: () => manager.listLiveSummaries(),
 				write: (summaries) => writeLiveSessionStates(liveSessionStatesPath, summaries),
@@ -304,6 +344,40 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		const loaded = await loading;
 		notifyTerminalManagerReady(workspaceId, loaded);
 		return loaded;
+	};
+
+	const pruneSavedSessionsOf = async (workspaceId: string, repoPath: string): Promise<number> => {
+		// Asked before looking for a manager: one that loads meanwhile attaches only sessions listed here.
+		const detachedTaskIds = await listDetachedTaskIds(workspaceId);
+		if (detachedTaskIds === null) {
+			return 0;
+		}
+		const liveSessionStates = await readLiveSessionStates(getLiveSessionStatesPath(workspaceId));
+		await terminalManagerLoadPromises.get(workspaceId)?.catch(() => null);
+		const manager = getTerminalManagerForWorkspace(workspaceId);
+		return await pruneWorkspaceSessions({
+			workspaceId,
+			repoPath,
+			liveTaskIds: [
+				...detachedTaskIds,
+				...Object.keys(liveSessionStates),
+				...(manager?.listProtectedTaskIds() ?? []),
+			],
+		});
+	};
+
+	const pruneSavedSessions = async (): Promise<PrunedSavedSessions[]> => {
+		const results: PrunedSavedSessions[] = [];
+		for (const { workspaceId, repoPath } of await listWorkspaceIndexEntries()) {
+			try {
+				const removedCount = await pruneSavedSessionsOf(workspaceId, repoPath);
+				results.push({ workspaceId, removedCount, error: null });
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				results.push({ workspaceId, removedCount: 0, error: message });
+			}
+		}
+		return results;
 	};
 
 	const setActiveWorkspace = async (workspaceId: string, repoPath: string): Promise<void> => {
@@ -395,6 +469,13 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		for (const summary of terminalManager.listSummaries()) {
 			response.sessions[summary.taskId] = summary;
 		}
+		// sked fork: the file may not be pruned yet, and the manager still knows cards deleted since it loaded.
+		response.sessions = selectProjectSessions(response.sessions, {
+			workspaceId,
+			repoPath: workspacePath,
+			board: response.board,
+			liveTaskIds: terminalManager.listProtectedTaskIds(),
+		});
 		return response;
 	};
 
@@ -569,6 +650,7 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		flushLiveSessionStates: async () => {
 			await Promise.all(Array.from(liveSessionStateWritersByWorkspaceId.values(), (writer) => writer.flush()));
 		},
+		pruneSavedSessions,
 		setActiveWorkspace,
 		clearActiveWorkspace,
 		disposeWorkspace,

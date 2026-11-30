@@ -118,11 +118,13 @@ interface HookSnapshot {
 }
 
 function HookHarness({
+	currentProjectId = "project-a",
 	streamedWorkspaceState,
 	hasReceivedSnapshot = true,
 	isDocumentVisible = false,
 	onSnapshot,
 }: {
+	currentProjectId?: string;
 	streamedWorkspaceState: RuntimeWorkspaceStateResponse | null;
 	hasReceivedSnapshot?: boolean;
 	isDocumentVisible?: boolean;
@@ -132,7 +134,7 @@ function HookHarness({
 	const [sessions, setSessions] = useState<Record<string, RuntimeTaskSessionSummary>>({});
 	const [canPersistWorkspaceState, setCanPersistWorkspaceState] = useState(false);
 	const { refreshWorkspaceState, resetWorkspaceSyncState } = useWorkspaceSync({
-		currentProjectId: "project-a",
+		currentProjectId,
 		streamedWorkspaceState,
 		hasNoProjects: false,
 		hasReceivedSnapshot,
@@ -310,6 +312,52 @@ describe("useWorkspaceSync", () => {
 		const rerenderedSnapshot: HookSnapshot = latestSnapshot;
 		expect(rerenderedSnapshot.sessions["task-1"]?.updatedAt).toBe(2000);
 		expect(rerenderedSnapshot.sessions["task-1"]?.state).toBe("running");
+	});
+
+	// sked fork: a tab that visited several projects saved all their sessions into each (sked_ai#7635).
+	it.each([
+		{ name: "reset while switching", resetOnSwitch: true },
+		{ name: "without a reset", resetOnSwitch: false },
+	])("drops the previous project's session summaries on a project switch ($name)", async ({ resetOnSwitch }) => {
+		let latestSnapshot: HookSnapshot | null = null;
+		const render = async (projectId: string, state: RuntimeWorkspaceStateResponse | null) => {
+			await act(async () => {
+				root.render(
+					<HookHarness
+						currentProjectId={projectId}
+						streamedWorkspaceState={state}
+						onSnapshot={(snapshot) => {
+							latestSnapshot = snapshot;
+						}}
+					/>,
+				);
+			});
+			if (latestSnapshot === null) {
+				throw new Error("Expected a hook snapshot.");
+			}
+			return latestSnapshot as HookSnapshot;
+		};
+		const stateOf = (taskId: string, revision: number) =>
+			createWorkspaceStateWithSessions(taskId, revision, { [taskId]: createSessionSummary(taskId, 1000, null) });
+
+		const onProjectA = await render("project-a", stateOf("task-a", 1));
+		expect(Object.keys(onProjectA.sessions)).toEqual(["task-a"]);
+
+		if (resetOnSwitch) {
+			await render("project-b", null);
+			await act(async () => {
+				latestSnapshot?.resetWorkspaceSyncState();
+			});
+		}
+		const onProjectB = await render("project-b", stateOf("task-b", 1));
+		expect(Object.keys(onProjectB.sessions)).toEqual(["task-b"]);
+
+		// Within the project, summaries still merge.
+		const updatedProjectB = await render("project-b", stateOf("task-b2", 2));
+		expect(Object.keys(updatedProjectB.sessions)).toEqual(["task-b", "task-b2"]);
+
+		const backOnProjectA = await render("project-a", stateOf("task-a", 1));
+		expect(Object.keys(backOnProjectA.sessions)).toEqual(["task-a"]);
 	});
 
 	it("does not refresh workspace state before the initial runtime snapshot resolves", async () => {

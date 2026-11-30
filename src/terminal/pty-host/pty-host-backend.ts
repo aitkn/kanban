@@ -20,7 +20,7 @@ import {
 	type PtyProcess,
 	type PtyProcessCallbacks,
 } from "../pty-backend";
-import { PtyHostClient } from "./pty-host-client";
+import { isSocketListening, PtyHostClient } from "./pty-host-client";
 import { PTY_HOST_PROTOCOL_VERSION } from "./pty-host-protocol";
 
 const HOST_START_TIMEOUT_MS = 5_000;
@@ -88,7 +88,15 @@ export class PtyHostBackend implements PtyBackend {
 
 	async listDetachedSessions(namespace: string | null): Promise<DetachedPtySession[]> {
 		const client = await this.getClient({ startIfMissing: false });
-		return client ? await client.listDetachedSessions(namespace) : [];
+		if (client) {
+			return await client.listDetachedSessions(namespace);
+		}
+		// A busy host can miss the connect timeout. Its agents are running, so that is not "no sessions":
+		// the caller would forget the state of an agent that a later runtime can still reattach.
+		if (await isSocketListening(this.options.socketPath)) {
+			throw new Error("The PTY host did not answer.");
+		}
+		return [];
 	}
 
 	async attach(id: string, callbacks: PtyProcessCallbacks): Promise<AttachedPtySession> {

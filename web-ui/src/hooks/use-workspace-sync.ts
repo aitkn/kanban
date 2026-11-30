@@ -72,6 +72,8 @@ export function useWorkspaceSync({
 		revision: null,
 	});
 	const workspaceRefreshRequestIdRef = useRef(0);
+	// sked fork: the project the session summaries in React state belong to.
+	const sessionsProjectIdRef = useRef<string | null>(null);
 
 	const isWorkspaceMetadataPending = currentProjectId !== null && appliedWorkspaceProjectId !== currentProjectId;
 
@@ -109,9 +111,13 @@ export function useWorkspaceSync({
 			}
 			setWorkspacePath(nextWorkspaceState.repoPath);
 			setWorkspaceGit(nextWorkspaceState.git);
+			// sked fork: summaries merge within a project only. Kept across a switch, every project this tab
+			// had shown was saved into the one it was on (sked_ai#7635).
+			const areSameProjectSessions = sessionsProjectIdRef.current === currentProjectId;
+			sessionsProjectIdRef.current = currentProjectId;
 			setSessions((currentSessions) => {
 				const incomingSessions = nextWorkspaceState.sessions ?? {};
-				return mergeTaskSessionSummaries(currentSessions, incomingSessions);
+				return mergeTaskSessionSummaries(areSameProjectSessions ? currentSessions : {}, incomingSessions);
 			});
 			const shouldHydrateBoard = !isSameProject || currentRevision !== nextWorkspaceState.revision;
 			if (shouldHydrateBoard) {

@@ -499,8 +499,8 @@ export function useBoardInteractions({
 				// sked fork: re-apply a Start whose backlog -> in_progress move was dropped (sked_ai#4951).
 				// Start launches the agent whether or not that move is saved, and a conflict reload drops
 				// it. A card cannot be dragged into Backlog, so a Backlog card whose session started after
-				// the card was created is always a lost start. The startedAt check skips the never-pruned
-				// summaries of deleted cards, whose ids a new card can reuse.
+				// the card was created is always a lost start. The startedAt check skips the summaries of
+				// deleted cards, which a tab keeps until it is reloaded and whose ids a new card can reuse.
 				if (
 					(summary.state === "running" || summary.state === "awaiting_review") &&
 					columnId === "backlog" &&
