@@ -10,6 +10,7 @@ import type {
 	RuntimeStateStreamErrorMessage,
 	RuntimeStateStreamMcpAuthUpdatedMessage,
 	RuntimeStateStreamMessage,
+	RuntimeStateStreamPrerequisitesDoneNoticeMessage,
 	RuntimeStateStreamProjectsMessage,
 	RuntimeStateStreamSnapshotMessage,
 	RuntimeStateStreamTaskChatClearedMessage,
@@ -62,6 +63,8 @@ export interface RuntimeStateHub {
 		taskId: string,
 		pendingApproval?: RuntimeTaskPendingApproval | null,
 	) => void;
+	/** sked fork: to every open browser, whichever project it shows; the card may be on another one. */
+	broadcastPrerequisitesDoneNotice: (notice: Omit<RuntimeStateStreamPrerequisitesDoneNoticeMessage, "type">) => void;
 	close: () => Promise<void>;
 }
 
@@ -348,6 +351,18 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		}
 	};
 
+	const broadcastPrerequisitesDoneNotice = (
+		notice: Omit<RuntimeStateStreamPrerequisitesDoneNoticeMessage, "type">,
+	) => {
+		const payload: RuntimeStateStreamPrerequisitesDoneNoticeMessage = {
+			type: "prerequisites_done_notice",
+			...notice,
+		};
+		for (const client of runtimeStateClients) {
+			sendRuntimeStateMessage(client, payload);
+		}
+	};
+
 	runtimeStateWebSocketServer.on("connection", async (client: WebSocket, context: unknown) => {
 		client.on("close", () => {
 			cleanupRuntimeStateClient(client);
@@ -562,6 +577,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		broadcastClineMcpAuthStatusesUpdated,
 		bumpClineSessionContextVersion,
 		broadcastTaskReadyForReview,
+		broadcastPrerequisitesDoneNotice,
 		close: async () => {
 			for (const timer of taskSessionBroadcastTimersByWorkspaceId.values()) {
 				clearTimeout(timer);

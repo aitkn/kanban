@@ -28,6 +28,7 @@ import {
 } from "../core/task-board-mutations";
 import {
 	createCrossProjectTaskLookup,
+	formatPrerequisitesDoneMessage,
 	isPrerequisiteFinishingMove,
 	listOpenPrerequisites,
 	type OpenPrerequisite,
@@ -998,11 +999,22 @@ async function trashTaskById(input: {
 		}
 	}
 
-	// sked fork: cards on other projects' boards waiting on this one are started by the runtime.
+	// sked fork: cards on other projects' boards waiting on this one are started by the runtime, and
+	// running cards on any board it was the last prerequisite of are told so. The cards started above
+	// already have their prompt, so they are not told.
 	const crossProjectAutoStart = isPrerequisiteFinishingMove(mutation.value.previousColumnId)
 		? await input.runtimeClient.runtime.startCrossProjectDependents
-				.mutate({ taskId: input.taskId })
-				.catch((error: unknown) => ({ ok: false, startedTasks: [], failedTasks: [], error: toErrorMessage(error) }))
+				.mutate({ taskId: input.taskId, startingTaskIds: mutation.value.readyTaskIds })
+				.catch(
+					(error: unknown): RuntimeCrossProjectAutoStartResponse => ({
+						ok: false,
+						startedTasks: [],
+						failedTasks: [],
+						notifiedTasks: [],
+						notifyFailedTasks: [],
+						error: toErrorMessage(error),
+					}),
+				)
 		: null;
 
 	const deletedWorkspace = await deleteTaskWorkspace(input.runtimeClient, input.taskId);
@@ -1027,6 +1039,10 @@ function formatCrossProjectAutoStart(results: readonly TrashTaskExecutionResult[
 	return {
 		crossProjectAutoStartedTasks: responses.flatMap((response) => response.startedTasks),
 		crossProjectAutoStartFailedTasks: responses.flatMap((response) => response.failedTasks),
+		// sked fork: running cards whose agent was told that all their prerequisites are done, and those
+		// that could not be told (their session is not running).
+		prerequisitesDoneNotifiedTasks: responses.flatMap((response) => response.notifiedTasks),
+		prerequisitesDoneNotifyFailedTasks: responses.flatMap((response) => response.notifyFailedTasks),
 		...(errors.length > 0 ? { crossProjectAutoStartErrors: errors } : {}),
 	};
 }
@@ -1410,6 +1426,21 @@ export function registerTaskCommand(program: Command): void {
 			parseListColumn,
 		)
 		.option("--project-path <path>", "Workspace path. Defaults to current directory workspace.")
+		.addHelpText(
+			"after",
+			[
+				"",
+				"Waiting tasks (only when a task moves from review to done):",
+				"  - Backlog tasks waiting on it whose other prerequisites are all done start",
+				"    (autoStartedTasks here, crossProjectAutoStartedTasks on other boards).",
+				"  - Tasks already in progress or in review, on any board, whose last open",
+				"    prerequisite it was get this line typed into their agent session:",
+				`      ${formatPrerequisitesDoneMessage(["<ref>", "<ref>"])}`,
+				"    prerequisitesDoneNotifiedTasks lists them. A task whose session is not",
+				"    running is not started; it is listed in prerequisitesDoneNotifyFailedTasks.",
+				"",
+			].join("\n"),
+		)
 		.action(async (options: { taskId?: string; column?: ListTaskColumn; projectPath?: string }) => {
 			await runTaskCommand(
 				async () =>
@@ -1468,8 +1499,12 @@ export function registerTaskCommand(program: Command): void {
 				'  "dependency"): a backlog task can wait on several prerequisites, and it starts',
 				"  when the last of them finishes review and moves to done.",
 				"  If --task-id is already in progress or in review, the link only records that",
-				'  it depends on --linked-task-id ("dependency" is null): nothing is started,',
-				"  stopped or notified when --linked-task-id finishes.",
+				'  it depends on --linked-task-id ("dependency" is null): nothing is started or',
+				"  stopped. When --linked-task-id moves from review to done and nothing else",
+				"  --task-id depends on is still open, Kanban types this line into --task-id's",
+				"  running agent session and submits it:",
+				`    ${formatPrerequisitesDoneMessage(["<ref>", "<ref>"])}`,
+				"  The refs are all of --task-id's prerequisites, as task list writes them.",
 				"",
 				"Cross-project links:",
 				"  With --linked-project-path (or --linked-project-id), --task-id depends on",
@@ -1478,7 +1513,8 @@ export function registerTaskCommand(program: Command): void {
 				"  task's dependsOn and never reoriented. It blocks --task-id like a same-board",
 				"  link: task start refuses it (unless --force) while the other task is not done,",
 				"  and the runtime starts it when the other task moves from review to done and",
-				"  nothing else it depends on is still open.",
+				"  nothing else it depends on is still open (a task already in progress or in",
+				"  review gets the message above instead).",
 				"  Remove it with: task unlink --task-id <id> --linked-task-id <id>",
 				"  --linked-project-path <path> (or --linked-project-id <id>).",
 				"",

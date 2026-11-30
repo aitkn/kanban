@@ -482,6 +482,23 @@ export type RuntimeStateStreamTaskReadyForReviewMessage = z.infer<
 	typeof runtimeStateStreamTaskReadyForReviewMessageSchema
 >;
 
+/**
+ * sked fork: a running card's last prerequisite was done, and the runtime told its agent (`delivered`)
+ * or could not (`error`). Sent to every open browser, because the card may be on another project.
+ */
+export const runtimeStateStreamPrerequisitesDoneNoticeMessageSchema = z.object({
+	type: z.literal("prerequisites_done_notice"),
+	projectId: z.string(),
+	projectName: z.string(),
+	taskId: z.string(),
+	title: z.string(),
+	delivered: z.boolean(),
+	error: z.string().optional(),
+});
+export type RuntimeStateStreamPrerequisitesDoneNoticeMessage = z.infer<
+	typeof runtimeStateStreamPrerequisitesDoneNoticeMessageSchema
+>;
+
 export const runtimeStateStreamTaskChatMessageSchema = z.object({
 	type: z.literal("task_chat_message"),
 	workspaceId: z.string(),
@@ -524,6 +541,7 @@ export const runtimeStateStreamMessageSchema = z.discriminatedUnion("type", [
 	runtimeStateStreamProjectsMessageSchema,
 	runtimeStateStreamWorkspaceMetadataMessageSchema,
 	runtimeStateStreamTaskReadyForReviewMessageSchema,
+	runtimeStateStreamPrerequisitesDoneNoticeMessageSchema,
 	runtimeStateStreamTaskChatMessageSchema,
 	runtimeStateStreamTaskChatClearedMessageSchema,
 	runtimeStateStreamMcpAuthUpdatedMessageSchema,
@@ -1053,10 +1071,16 @@ export type RuntimeTaskSessionStartResponse = z.infer<typeof runtimeTaskSessionS
 
 /**
  * sked fork: a card on the request's project moved from Review to Done. The runtime starts every
- * backlog card on another project's board that names it in `dependsOn` and is now blocked by nothing.
+ * backlog card on another project's board that names it in `dependsOn` and is now blocked by nothing,
+ * and tells every running card (In Progress or Review, on any board) that it left blocked by nothing.
  */
 export const runtimeCrossProjectAutoStartRequestSchema = z.object({
 	taskId: z.string(),
+	/**
+	 * Cards on the request's board that the caller is auto-starting because of this move. They start
+	 * with their own prompt, so the runtime does not also message them.
+	 */
+	startingTaskIds: z.array(z.string()).optional(),
 });
 export type RuntimeCrossProjectAutoStartRequest = z.infer<typeof runtimeCrossProjectAutoStartRequestSchema>;
 
@@ -1072,6 +1096,10 @@ export const runtimeCrossProjectAutoStartResponseSchema = z.object({
 	startedTasks: z.array(runtimeCrossProjectAutoStartedTaskSchema),
 	/** Cards that were ready but could not be started; each stays in Backlog. */
 	failedTasks: z.array(runtimeCrossProjectAutoStartedTaskSchema.extend({ error: z.string() })),
+	/** Running cards whose agent was told that all their prerequisites are done. */
+	notifiedTasks: z.array(runtimeCrossProjectAutoStartedTaskSchema),
+	/** Running cards that could not be told, usually because their agent session is not running. */
+	notifyFailedTasks: z.array(runtimeCrossProjectAutoStartedTaskSchema.extend({ error: z.string() })),
 	error: z.string().optional(),
 });
 export type RuntimeCrossProjectAutoStartResponse = z.infer<typeof runtimeCrossProjectAutoStartResponseSchema>;

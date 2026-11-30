@@ -1,7 +1,8 @@
 // sked fork: when a card moves from Review to Done, start the backlog cards on OTHER projects' boards
-// that name it in `dependsOn` and are now blocked by nothing. It runs in the runtime because the
-// waiting project may not be open in any browser; same-board auto-start stays with the caller that
-// moved the card (`kanban task done`, the web UI), which already holds that board.
+// that name it in `dependsOn` and are now blocked by nothing, and tell running cards on every board
+// that it was their last open prerequisite (`running-dependent-notifier.ts`). It runs in the runtime
+// because the waiting project may not be open in any browser; same-board auto-start stays with the
+// caller that moved the card (`kanban task done`, the web UI), which already holds that board.
 
 import type {
 	RuntimeBoardCard,
@@ -15,11 +16,14 @@ import type {
 } from "../core/api-contract";
 import { getTaskColumnId, moveTaskToColumn } from "../core/task-board-mutations";
 import {
+	type CrossProjectTaskLookup,
 	createCrossProjectTaskLookup,
 	findBacklogTasksWaitingOnCrossProjectTask,
+	findCard,
 	listOpenPrerequisites,
 } from "../core/task-prerequisites";
 import { collectReferencedTasksByProjectId } from "./cross-project-task-refs";
+import type { RunningDependentNotice, RunningDependentNotifier } from "./running-dependent-notifier";
 import type { ProjectBoardSnapshot } from "./workspace-registry";
 
 export interface CrossProjectAutoStartScope {
@@ -38,12 +42,16 @@ export interface CrossProjectAutoStartDependencies {
 	moveBacklogTaskToInProgress: (repoPath: string, taskId: string) => Promise<boolean>;
 	/** Tells open browsers that this project's board and the project list changed. */
 	notifyWorkspaceStateUpdated: (scope: CrossProjectAutoStartScope) => void;
+	/** Tells running cards that the finished card was their last open prerequisite. */
+	notifyRunningDependents: RunningDependentNotifier["notify"];
 }
 
 export interface StartCrossProjectDependentsInput {
 	/** The project whose card just moved from Review to Done. */
 	projectId: string;
 	taskId: string;
+	/** Cards on the finished card's board that the caller is auto-starting; they are not messaged. */
+	startingTaskIds?: readonly string[];
 	/** Starts an agent session; the request's runtime API supplies it. */
 	startTaskSession: (
 		scope: CrossProjectAutoStartScope,
@@ -64,30 +72,25 @@ function isSessionActive(session: RuntimeTaskSessionSummary | undefined): boolea
 	return session?.state === "running" || session?.state === "awaiting_review";
 }
 
-function findCard(board: RuntimeBoardData, taskId: string): RuntimeBoardCard | null {
-	for (const column of board.columns) {
-		const card = column.cards.find((candidate) => candidate.id === taskId);
-		if (card) {
-			return card;
-		}
-	}
-	return null;
+function createSnapshotTaskLookup(snapshots: readonly ProjectBoardSnapshot[]): CrossProjectTaskLookup {
+	const referencedTasksByProjectId = collectReferencedTasksByProjectId(snapshots);
+	return createCrossProjectTaskLookup(
+		[...referencedTasksByProjectId].map(([id, referencedTasks]) => ({ id, referencedTasks })),
+	);
 }
 
-/** The waiting cards that this finished card leaves blocked by nothing, read from fresh boards. */
+function isTaskDoneOnItsBoard(snapshots: readonly ProjectBoardSnapshot[], projectId: string, taskId: string): boolean {
+	const board = snapshots.find((snapshot) => snapshot.workspaceId === projectId)?.board;
+	return board ? getTaskColumnId(board, taskId) === "trash" : false;
+}
+
+/** The waiting backlog cards on other boards that this finished card leaves blocked by nothing. */
 function findReadyDependents(
 	snapshots: readonly ProjectBoardSnapshot[],
+	lookupCrossProjectTask: CrossProjectTaskLookup,
 	projectId: string,
 	taskId: string,
 ): ReadyTask[] {
-	const referencedTasksByProjectId = collectReferencedTasksByProjectId(snapshots);
-	const lookupCrossProjectTask = createCrossProjectTaskLookup(
-		[...referencedTasksByProjectId].map(([id, referencedTasks]) => ({ id, referencedTasks })),
-	);
-	// The move may have been lost (a board conflict), or the card restored since: then nothing finished.
-	if (lookupCrossProjectTask(projectId, taskId)?.columnId !== "trash") {
-		return [];
-	}
 	const ready: ReadyTask[] = [];
 	for (const snapshot of snapshots) {
 		const { board } = snapshot;
@@ -96,7 +99,7 @@ function findReadyDependents(
 		}
 		const sessions = Object.fromEntries(snapshot.sessionsByTaskId);
 		for (const waitingTaskId of findBacklogTasksWaitingOnCrossProjectTask(board, projectId, taskId)) {
-			const task = findCard(board, waitingTaskId);
+			const task = findCard(board, waitingTaskId)?.card;
 			if (
 				!task ||
 				isSessionActive(sessions[waitingTaskId]) ||
@@ -112,6 +115,10 @@ function findReadyDependents(
 
 function toStartedTask(ready: ReadyTask): RuntimeCrossProjectAutoStartedTask {
 	return { projectId: ready.scope.workspaceId, taskId: ready.task.id, title: ready.task.title };
+}
+
+function toNotifiedTask(notice: RunningDependentNotice): RuntimeCrossProjectAutoStartedTask {
+	return { projectId: notice.projectId, taskId: notice.taskId, title: notice.title };
 }
 
 export function createCrossProjectAutoStarter(deps: CrossProjectAutoStartDependencies): CrossProjectAutoStarter {
@@ -151,8 +158,40 @@ export function createCrossProjectAutoStarter(deps: CrossProjectAutoStartDepende
 	};
 
 	const run = async (input: StartCrossProjectDependentsInput): Promise<RuntimeCrossProjectAutoStartResponse> => {
-		const readyTasks = findReadyDependents(await deps.loadProjectBoards(), input.projectId, input.taskId);
-		const response: RuntimeCrossProjectAutoStartResponse = { ok: true, startedTasks: [], failedTasks: [] };
+		const response: RuntimeCrossProjectAutoStartResponse = {
+			ok: true,
+			startedTasks: [],
+			failedTasks: [],
+			notifiedTasks: [],
+			notifyFailedTasks: [],
+		};
+		const snapshots = await deps.loadProjectBoards();
+		// The move may have been lost (a board conflict), or the card restored since: then nothing finished.
+		if (!isTaskDoneOnItsBoard(snapshots, input.projectId, input.taskId)) {
+			return response;
+		}
+		const lookupCrossProjectTask = createSnapshotTaskLookup(snapshots);
+		// A failed message never fails the move; it is reported in `notifyFailedTasks` and not retried.
+		const notices = await deps
+			.notifyRunningDependents({
+				snapshots,
+				lookupCrossProjectTask,
+				projectId: input.projectId,
+				taskId: input.taskId,
+				startingTaskIds: input.startingTaskIds,
+			})
+			.catch((cause: unknown): RunningDependentNotice[] => {
+				response.error = `Could not message running cards: ${cause instanceof Error ? cause.message : String(cause)}`;
+				return [];
+			});
+		for (const notice of notices) {
+			if (notice.error === null) {
+				response.notifiedTasks.push(toNotifiedTask(notice));
+			} else {
+				response.notifyFailedTasks.push({ ...toNotifiedTask(notice), error: notice.error });
+			}
+		}
+		const readyTasks = findReadyDependents(snapshots, lookupCrossProjectTask, input.projectId, input.taskId);
 		for (const ready of readyTasks) {
 			const error = await startReadyTask(ready, input.startTaskSession).catch((cause: unknown) =>
 				cause instanceof Error ? cause.message : String(cause),

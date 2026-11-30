@@ -16,10 +16,14 @@ import {
 import {
 	createCrossProjectTaskLookup,
 	findBacklogTasksWaitingOnCrossProjectTask,
+	findRunningTasksUnblockedBy,
+	formatPrerequisitesDoneMessage,
 	isPrerequisiteFinishingMove,
 	isTaskBlockedByPrerequisites,
 	listOpenPrerequisites,
+	listPrerequisiteRefs,
 	NO_CROSS_PROJECT_TASKS,
+	PREREQUISITES_DONE_MESSAGE_PREFIX,
 	type PrerequisiteContext,
 } from "../../src/core/task-prerequisites";
 import { collectReferencedTasksByProjectId } from "../../src/server/cross-project-task-refs";
@@ -202,5 +206,103 @@ describe("trashTaskAndGetReadyLinkedTaskIds with cross-project refs", () => {
 		// Moved to Done from In Progress it does not finish: the card stays for a manual start.
 		const running = moveTaskToColumn(restored, "pre", "in_progress").board;
 		expect(trashTaskAndGetReadyLinkedTaskIds(running, "pre", SAME_BOARD_ONLY).readyTaskIds).toEqual([]);
+	});
+});
+
+describe("listPrerequisiteRefs", () => {
+	it("lists same-board prerequisites (live links, then dependsOn) before cross-project ones, once each", () => {
+		const projectBoard = {
+			...board({
+				backlog: [card("waiting", [{ taskId: "b" }, { taskId: "a" }, DB_REF, DB_REF]), card("a")],
+				review: [card("b")],
+			}),
+			dependencies: [{ id: "d1", fromTaskId: "waiting", toTaskId: "a", createdAt: 1 }],
+		};
+		expect(listPrerequisiteRefs(projectBoard, "waiting")).toEqual([{ taskId: "a" }, { taskId: "b" }, DB_REF]);
+	});
+});
+
+describe("findRunningTasksUnblockedBy", () => {
+	const finishedHere = { taskId: "done1" };
+
+	it("finds In Progress and Review cards only, never Backlog or Done ones", () => {
+		const waits = () => [{ taskId: "done1" }];
+		const projectBoard = board({
+			backlog: [card("inBacklog", waits())],
+			in_progress: [card("inProgress", waits())],
+			review: [card("inReview", waits())],
+			trash: [card("done1"), card("inDone", waits())],
+		});
+		expect(findRunningTasksUnblockedBy(projectBoard, finishedHere, SAME_BOARD_ONLY)).toEqual([
+			"inProgress",
+			"inReview",
+		]);
+	});
+
+	it("needs the finished card among the card's prerequisites", () => {
+		const projectBoard = board({
+			in_progress: [card("other", [{ taskId: "done0" }])],
+			trash: [card("done0"), card("done1")],
+		});
+		expect(findRunningTasksUnblockedBy(projectBoard, finishedHere, SAME_BOARD_ONLY)).toEqual([]);
+	});
+
+	it("leaves a card while one prerequisite, on this board or another, is still open", () => {
+		const projectBoard = board({
+			in_progress: [
+				card("sameBoardOpen", [{ taskId: "done1" }, { taskId: "open1" }]),
+				card("otherBoardOpen", [{ taskId: "done1" }, DB_REF]),
+				card("open1"),
+			],
+			trash: [card("done1")],
+		});
+		expect(findRunningTasksUnblockedBy(projectBoard, finishedHere, dbTaskIn("review"))).toEqual([]);
+		expect(findRunningTasksUnblockedBy(projectBoard, finishedHere, dbTaskIn("trash"))).toEqual(["otherBoardOpen"]);
+	});
+
+	it("counts a deleted same-board prerequisite and an unknown cross-project one as done", () => {
+		const projectBoard = board({
+			review: [card("waiting", [{ taskId: "done1" }, { taskId: "deleted" }, DB_REF])],
+			trash: [card("done1")],
+		});
+		expect(findRunningTasksUnblockedBy(projectBoard, finishedHere, SAME_BOARD_ONLY)).toEqual(["waiting"]);
+	});
+
+	it("matches a cross-project finished card by project and id, not a same-board card with the same id", () => {
+		const projectBoard = board({
+			in_progress: [card("crossWaiter", [DB_REF]), card("sameIdWaiter", [{ taskId: "dbtask" }])],
+			trash: [card("dbtask")],
+		});
+		expect(findRunningTasksUnblockedBy(projectBoard, DB_REF, dbTaskIn("trash"))).toEqual(["crossWaiter"]);
+		expect(findRunningTasksUnblockedBy(projectBoard, { taskId: "dbtask" }, dbTaskIn("review"))).toEqual([
+			"sameIdWaiter",
+		]);
+	});
+
+	it("reads a prerequisite's live column from its session, as the start rule does", () => {
+		const projectBoard = board({
+			in_progress: [card("waiting", [{ taskId: "done1" }, { taskId: "stale" }]), card("stale")],
+			trash: [card("done1")],
+		});
+		// `stale` is In Progress on disk, but its session was interrupted: the board shows it Done.
+		const context = { ...SAME_BOARD_ONLY, sessions: { stale: session("stale", "interrupted") } };
+		expect(findRunningTasksUnblockedBy(projectBoard, finishedHere, context)).toEqual(["waiting"]);
+	});
+
+	it("still finds a card whose own agent exited, so the runtime can report that it could not tell it", () => {
+		const projectBoard = board({ in_progress: [card("waiting", [{ taskId: "done1" }])], trash: [card("done1")] });
+		const context = { ...SAME_BOARD_ONLY, sessions: { waiting: session("waiting", "interrupted") } };
+		expect(findRunningTasksUnblockedBy(projectBoard, finishedHere, context)).toEqual(["waiting"]);
+	});
+});
+
+describe("formatPrerequisitesDoneMessage", () => {
+	it("is one stable line that starts with the prefix the card protocol matches on", () => {
+		const message = formatPrerequisitesDoneMessage(["a1b2c", "db#c64f9"]);
+		expect(message).toBe(
+			"[kanban] All prerequisites of this card are done: a1b2c, db#c64f9. Re-check what blocked you and continue.",
+		);
+		expect(message.startsWith(PREREQUISITES_DONE_MESSAGE_PREFIX)).toBe(true);
+		expect(message).not.toContain("\n");
 	});
 });

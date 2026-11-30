@@ -100,8 +100,14 @@ export function useLinkedBacklogTaskActions({
 	waitForBacklogStartAnimationAvailability?: () => Promise<void>;
 	/** sked fork: resolves cross-project refs, so a waiting card starts only once nothing blocks it. */
 	prerequisites: PrerequisiteContext;
-	/** sked fork: starts the cards on other projects' boards that waited on a card that just finished. */
-	startCrossProjectDependents: (taskId: string) => Promise<RuntimeCrossProjectAutoStartResponse | null>;
+	/**
+	 * sked fork: starts the cards on other projects' boards that waited on a card that just finished, and
+	 * tells running cards it was their last prerequisite (the runtime toasts that for every browser).
+	 */
+	startCrossProjectDependents: (
+		taskId: string,
+		startingTaskIds: readonly string[],
+	) => Promise<RuntimeCrossProjectAutoStartResponse | null>;
 }): {
 	handleCreateDependency: (fromTaskId: string, toTaskId: string) => void;
 	confirmMoveTaskToTrash: (task: BoardCard, currentBoard?: BoardData) => Promise<void>;
@@ -191,7 +197,9 @@ export function useLinkedBacklogTaskActions({
 			// sked fork: same rule as the same-board start below (`isPrerequisiteFinishingMove`). Runs
 			// alongside it, so another repo's worktree setup does not hold up this card's cleanup.
 			const crossProjectAutoStart = isPrerequisiteFinishingMove(trashed.fromColumnId)
-				? startCrossProjectDependents(task.id).then((response) => reportCrossProjectAutoStart(task, response))
+				? startCrossProjectDependents(task.id, trashed.readyTaskIds).then((response) =>
+						reportCrossProjectAutoStart(task, response),
+					)
 				: Promise.resolve();
 
 			const readyTasks = trashed.readyTaskIds
