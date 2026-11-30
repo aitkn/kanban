@@ -26,6 +26,14 @@ import {
 	collectReferencedTasksByProjectId,
 	type ProjectBoardForTaskRefs,
 } from "./cross-project-task-refs";
+import {
+	createLiveSessionStateWriter,
+	getLiveSessionStatesPath,
+	type LiveSessionStateWriter,
+	overlayLiveSessionStates,
+	readLiveSessionStates,
+	writeLiveSessionStates,
+} from "./live-session-states";
 
 export interface WorkspaceRegistryScope {
 	workspaceId: string;
@@ -76,6 +84,8 @@ export interface WorkspaceRegistry {
 	loadScopedRuntimeConfig: (scope: WorkspaceRegistryScope) => Promise<RuntimeConfigState>;
 	getTerminalManagerForWorkspace: (workspaceId: string) => TerminalSessionManager | null;
 	ensureTerminalManagerForWorkspace: (workspaceId: string, repoPath: string) => Promise<TerminalSessionManager>;
+	/** sked fork: writes every project's pending live session states now (see live-session-states). */
+	flushLiveSessionStates: () => Promise<void>;
 	setActiveWorkspace: (workspaceId: string, repoPath: string) => Promise<void>;
 	clearActiveWorkspace: () => void;
 	disposeWorkspace: (
@@ -233,6 +243,7 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 	// cross-project chip into it as deleted (the task counts fall back to their cache the same way).
 	const lastReadBoardByWorkspaceId = new Map<string, RuntimeBoardData>();
 	const terminalManagersByWorkspaceId = new Map<string, TerminalSessionManager>();
+	const liveSessionStateWritersByWorkspaceId = new Map<string, LiveSessionStateWriter>();
 	const terminalManagerLoadPromises = new Map<string, Promise<TerminalSessionManager>>();
 
 	const rememberWorkspace = (workspaceId: string, repoPath: string): void => {
@@ -265,13 +276,25 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		}
 		const loading = (async () => {
 			const manager = new TerminalSessionManager({ ptyBackend: deps.ptyBackend, namespace: workspaceId });
+			// sked fork: sessions.json is what a browser last saved; the runtime's own record of its live
+			// sessions is newer whenever a turn ended after that save, and reattach keeps the state it finds.
+			const liveSessionStatesPath = getLiveSessionStatesPath(workspaceId);
+			const liveSessionStates = await readLiveSessionStates(liveSessionStatesPath);
 			try {
 				const existingWorkspace = await loadWorkspaceState(repoPath);
-				manager.hydrateFromRecord(existingWorkspace.sessions);
+				manager.hydrateFromRecord(overlayLiveSessionStates(existingWorkspace.sessions, liveSessionStates));
 			} catch {
 				// Workspace state will be created on demand.
+				manager.hydrateFromRecord(liveSessionStates);
 			}
 			await manager.reattachDetachedSessions();
+			const liveSessionStateWriter = createLiveSessionStateWriter({
+				listLiveSummaries: () => manager.listLiveSummaries(),
+				write: (summaries) => writeLiveSessionStates(liveSessionStatesPath, summaries),
+			});
+			manager.onSummary(() => liveSessionStateWriter.schedule());
+			liveSessionStateWriter.schedule();
+			liveSessionStateWritersByWorkspaceId.set(workspaceId, liveSessionStateWriter);
 			terminalManagersByWorkspaceId.set(workspaceId, manager);
 			return manager;
 		})().finally(() => {
@@ -310,6 +333,8 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 			terminalManagersByWorkspaceId.delete(workspaceId);
 			terminalManagerLoadPromises.delete(workspaceId);
 		}
+		liveSessionStateWritersByWorkspaceId.get(workspaceId)?.dispose();
+		liveSessionStateWritersByWorkspaceId.delete(workspaceId);
 		projectTaskCountsByWorkspaceId.delete(workspaceId);
 		lastReadBoardByWorkspaceId.delete(workspaceId);
 		const workspacePath = workspacePathsById.get(workspaceId) ?? null;
@@ -541,6 +566,9 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		},
 		getTerminalManagerForWorkspace,
 		ensureTerminalManagerForWorkspace,
+		flushLiveSessionStates: async () => {
+			await Promise.all(Array.from(liveSessionStateWritersByWorkspaceId.values(), (writer) => writer.flush()));
+		},
 		setActiveWorkspace,
 		clearActiveWorkspace,
 		disposeWorkspace,

@@ -16,7 +16,7 @@ import {
 	parseWorktreeDeleteRequest,
 	parseWorktreeEnsureRequest,
 } from "../core/api-validation";
-import type { TaskStartGuard } from "../server/task-start-guard";
+import { ensureTaskWorktreeThroughGuard, type TaskStartGuard } from "../server/task-start-guard";
 import { saveWorkspaceState, WorkspaceStateConflictError } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import {
@@ -323,28 +323,15 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 		},
 		ensureWorktree: async (workspaceScope, input) => {
 			const body = parseWorktreeEnsureRequest(input);
-			const ensure = () =>
-				ensureTaskWorktreeIfDoesntExist({
-					cwd: workspaceScope.workspacePath,
-					taskId: body.taskId,
-					baseRef: body.baseRef,
-				});
-			const guard = deps.taskStartGuard;
-			if (!guard) {
-				return await ensure();
+			const ensureInput = { cwd: workspaceScope.workspacePath, taskId: body.taskId, baseRef: body.baseRef };
+			if (!deps.taskStartGuard) {
+				return await ensureTaskWorktreeIfDoesntExist(ensureInput);
 			}
-			return await guard.run(workspaceScope.workspaceId, body.taskId, async () => {
-				const ensured = await ensure();
-				if (!ensured.ok) {
-					await guard.recordFailure({
-						workspaceId: workspaceScope.workspaceId,
-						taskId: body.taskId,
-						step: "worktree",
-						error: ensured.error ?? "Worktree setup failed.",
-					});
-				}
-				return ensured;
-			});
+			return await ensureTaskWorktreeThroughGuard(
+				deps.taskStartGuard,
+				{ workspaceId: workspaceScope.workspaceId, ...ensureInput },
+				ensureTaskWorktreeIfDoesntExist,
+			);
 		},
 		deleteWorktree: async (workspaceScope, input) => {
 			const body = parseWorktreeDeleteRequest(input);
