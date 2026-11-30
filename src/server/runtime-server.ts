@@ -58,7 +58,7 @@ import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
 import { createRunningDependentNotifier } from "./running-dependent-notifier";
 import type { RuntimeStateHub } from "./runtime-state-hub";
 import { submitTaskSessionPrompt } from "./task-session-prompt";
-import { createTaskStartGuard } from "./task-start-guard";
+import { createTaskStartGuard, ensureTaskWorktreeThroughGuard } from "./task-start-guard";
 import { appendTaskStartLog } from "./task-start-log";
 import { createTaskStartSelfCheck } from "./task-start-self-check";
 import type { WorkspaceRegistry } from "./workspace-registry";
@@ -255,7 +255,8 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 	// sked fork: built once, not per request, so concurrent Review -> Done moves start each card once.
 	const crossProjectAutoStarter = createCrossProjectAutoStarter({
 		loadProjectBoards: deps.workspaceRegistry.loadProjectBoards,
-		ensureTaskWorktree: ensureTaskWorktreeIfDoesntExist,
+		ensureTaskWorktree: (input) =>
+			ensureTaskWorktreeThroughGuard(taskStartGuard, input, ensureTaskWorktreeIfDoesntExist),
 		moveBacklogTaskToInProgress: async (repoPath, taskId) => {
 			const mutation = await mutateWorkspaceState(repoPath, (state) => {
 				const board = moveBacklogTaskToInProgressOnBoard(state.board, taskId);

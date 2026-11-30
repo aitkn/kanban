@@ -34,6 +34,8 @@ export interface CrossProjectAutoStartScope {
 export interface CrossProjectAutoStartDependencies {
 	loadProjectBoards: () => Promise<ProjectBoardSnapshot[]>;
 	ensureTaskWorktree: (input: {
+		/** sked fork: the project the card is on, so the start guard can serialize and record it. */
+		workspaceId: string;
 		cwd: string;
 		taskId: string;
 		baseRef: string;
@@ -132,6 +134,7 @@ export function createCrossProjectAutoStarter(deps: CrossProjectAutoStartDepende
 	): Promise<string | null> => {
 		const { scope, task } = ready;
 		const ensured = await deps.ensureTaskWorktree({
+			workspaceId: scope.workspaceId,
 			cwd: scope.workspacePath,
 			taskId: task.id,
 			baseRef: task.baseRef,

@@ -7,7 +7,8 @@ import type { WorkspaceRegistry } from "./workspace-registry";
 import { collectProjectWorktreeTaskIdsForRemoval } from "./workspace-registry";
 
 export interface RuntimeShutdownCoordinatorDependencies {
-	workspaceRegistry: Pick<WorkspaceRegistry, "listManagedWorkspaces">;
+	workspaceRegistry: Pick<WorkspaceRegistry, "listManagedWorkspaces"> &
+		Partial<Pick<WorkspaceRegistry, "flushLiveSessionStates">>;
 	warn: (message: string) => void;
 	closeRuntimeServer: () => Promise<void>;
 	skipSessionCleanup?: boolean;
@@ -162,6 +163,14 @@ function collectWorkColumnTaskIds(workspaceState: RuntimeWorkspaceStateResponse)
 
 export async function shutdownRuntimeServer(deps: RuntimeShutdownCoordinatorDependencies): Promise<void> {
 	if (deps.skipSessionCleanup) {
+		// sked fork: the agents keep running and the next runtime reattaches them in the state it reads
+		// back from live-sessions.json, so a change from the last moment must be written first.
+		try {
+			await deps.workspaceRegistry.flushLiveSessionStates?.();
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			deps.warn(`Could not save live session states during shutdown. ${message}`);
+		}
 		await deps.closeRuntimeServer();
 		return;
 	}

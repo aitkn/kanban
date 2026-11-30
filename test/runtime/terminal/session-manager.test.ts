@@ -131,6 +131,25 @@ describe("TerminalSessionManager", () => {
 		expect(manager.getSummary("task-1")?.state).toBe("running");
 	});
 
+	// sked fork: what live-sessions.json records, so a restart reattaches each agent in its real state.
+	it("lists only the sessions with a live process", () => {
+		const manager = new TerminalSessionManager();
+		manager.hydrateFromRecord({
+			live: createSummary({ taskId: "live", state: "awaiting_review" }),
+			stale: createSummary({ taskId: "stale", state: "running" }),
+		});
+		const entries = (manager as unknown as { entries: Map<string, { active: unknown }> }).entries;
+		const live = entries.get("live");
+		if (!live) {
+			throw new Error("missing entry");
+		}
+		live.active = { session: { stop: vi.fn() } };
+
+		expect(manager.listLiveSummaries().map((summary) => [summary.taskId, summary.state])).toEqual([
+			["live", "awaiting_review"],
+		]);
+	});
+
 	it("tracks only the latest two turn checkpoints", () => {
 		const manager = new TerminalSessionManager();
 		manager.hydrateFromRecord({

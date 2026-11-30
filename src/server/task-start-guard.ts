@@ -4,6 +4,7 @@
 // that failed, on the card (the session turns "failed", shown in red) and in the start log, because the
 // web UI's own reaction (a toast and a local move back to Backlog) is lost when a board conflict reloads
 // the board or the page goes away.
+import type { RuntimeWorktreeEnsureResponse } from "../core/api-contract";
 import { appendTaskStartLog, type TaskStartLogEntry, type TaskStartStep } from "./task-start-log";
 
 export interface TaskStartFailure {
@@ -78,4 +79,34 @@ export function createTaskStartGuard(deps: TaskStartGuardDependencies): TaskStar
 			});
 		},
 	};
+}
+
+export interface GuardedWorktreeEnsureInput {
+	workspaceId: string;
+	taskId: string;
+	cwd: string;
+	baseRef: string;
+}
+
+/**
+ * Creates a task's worktree as one start step: after the task's earlier steps, and recorded on the card
+ * and in the start log when it fails. Every starter that creates a worktree itself goes through this.
+ */
+export async function ensureTaskWorktreeThroughGuard(
+	guard: TaskStartGuard,
+	input: GuardedWorktreeEnsureInput,
+	ensure: (input: { cwd: string; taskId: string; baseRef: string }) => Promise<RuntimeWorktreeEnsureResponse>,
+): Promise<RuntimeWorktreeEnsureResponse> {
+	return await guard.run(input.workspaceId, input.taskId, async () => {
+		const ensured = await ensure({ cwd: input.cwd, taskId: input.taskId, baseRef: input.baseRef });
+		if (!ensured.ok) {
+			await guard.recordFailure({
+				workspaceId: input.workspaceId,
+				taskId: input.taskId,
+				step: "worktree",
+				error: ensured.error ?? "Worktree setup failed.",
+			});
+		}
+		return ensured;
+	});
 }

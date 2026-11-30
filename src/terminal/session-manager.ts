@@ -442,6 +442,13 @@ export class TerminalSessionManager implements TerminalSessionService {
 		return Array.from(this.entries.values()).map((entry) => cloneSummary(entry.summary));
 	}
 
+	// sked fork: the sessions with a live process, which live-sessions.json records for the next restart.
+	listLiveSummaries(): RuntimeTaskSessionSummary[] {
+		return Array.from(this.entries.values())
+			.filter((entry) => entry.active !== null)
+			.map((entry) => cloneSummary(entry.summary));
+	}
+
 	attach(taskId: string, listener: TerminalSessionListener): (() => void) | null {
 		const entry = this.ensureEntry(taskId);
 

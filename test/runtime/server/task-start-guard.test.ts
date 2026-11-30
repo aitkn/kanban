@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createTaskStartGuard } from "../../../src/server/task-start-guard";
+import { createTaskStartGuard, ensureTaskWorktreeThroughGuard } from "../../../src/server/task-start-guard";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve = (): void => {};
@@ -99,6 +99,43 @@ describe("createTaskStartGuard", () => {
 		await expect(
 			guard.recordFailure({ workspaceId: "w", taskId: "t", step: "session", error: "spawn claude ENOENT" }),
 		).resolves.toBeUndefined();
+		expect(appendLog).toHaveBeenCalledTimes(1);
+	});
+
+	it("creates a worktree through the guard and records a worktree that failed (any starter, cross-project included)", async () => {
+		const { guard, markTaskStartFailed, appendLog } = createGuard();
+		let inFlightDuringEnsure = false;
+
+		const failed = await ensureTaskWorktreeThroughGuard(
+			guard,
+			{ workspaceId: "skedai-web", taskId: "4fe16", cwd: "/repo", baseRef: "main" },
+			async (input) => {
+				inFlightDuringEnsure = guard.isInFlight("skedai-web", input.taskId);
+				return {
+					ok: false,
+					path: null,
+					baseRef: input.baseRef,
+					baseCommit: null,
+					error: "Lock file is already being held",
+				};
+			},
+		);
+
+		expect(failed.ok).toBe(false);
+		expect(inFlightDuringEnsure).toBe(true);
+		expect(markTaskStartFailed).toHaveBeenCalledWith(
+			"skedai-web",
+			"4fe16",
+			"Failed to start (worktree): Lock file is already being held",
+		);
+		expect(appendLog).toHaveBeenCalledWith(expect.objectContaining({ step: "worktree", outcome: "failed" }));
+
+		const ok = await ensureTaskWorktreeThroughGuard(
+			guard,
+			{ workspaceId: "skedai-web", taskId: "402a0", cwd: "/repo", baseRef: "main" },
+			async (input) => ({ ok: true, path: "/wt", baseRef: input.baseRef, baseCommit: "abc" }),
+		);
+		expect(ok.ok).toBe(true);
 		expect(appendLog).toHaveBeenCalledTimes(1);
 	});
 });
