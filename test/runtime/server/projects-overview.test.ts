@@ -156,4 +156,37 @@ describe("sked fork: buildProjectsOverview", () => {
 		expect(overview.columns[2]?.cards[0]?.card).not.toHaveProperty("images");
 		expect(overview.columns.map((column) => column.totalCount)).toEqual([0, 0, 1, 0]);
 	});
+
+	it("also sends the capped-out Done cards a shown card is linked to, either way, and only those", () => {
+		const doneIds = Array.from({ length: OVERVIEW_DONE_CARDS_PER_PROJECT + 4 }, (_, index) => `done${index}`);
+		const webBoard = board({ backlog: ["waits"], trash: doneIds });
+		const webCards = webBoard.columns.flatMap((column) => column.cards);
+		const byId = (id: string) => webCards.find((item) => item.id === id) as RuntimeBoardCard;
+		const hidden = doneIds.slice(OVERVIEW_DONE_CARDS_PER_PROJECT);
+		// A shown card waits on a hidden Done card on its own board.
+		byId("waits").dependsOn = [{ taskId: hidden[0] as string }];
+		// A hidden Done card waited on a shown card on another project's board.
+		byId(hidden[1] as string).dependsOn = [{ projectId: "db", taskId: "d1" }];
+		// A hidden Done card waited on another hidden one: neither is shown, so neither is sent.
+		byId(hidden[2] as string).dependsOn = [{ taskId: hidden[3] as string }];
+		const dbBoard = board({ in_progress: ["d1"] });
+		const d1 = dbBoard.columns[1]?.cards[0] as RuntimeBoardCard;
+		// A shown card on db waits on a hidden Done card on web.
+		d1.dependsOn = [{ projectId: "web", taskId: hidden[3] as string }];
+		const withImage = byId(hidden[0] as string);
+		withImage.images = [{ id: "i1", data: "x".repeat(1000), mimeType: "image/png" }];
+
+		const overview = buildProjectsOverview([
+			project("web", "/repos/web", webBoard),
+			project("db", "/repos/db", dbBoard),
+		]);
+
+		expect(overview.linkedDoneCards.map((item) => `${item.projectId}:${item.card.id}`)).toEqual([
+			`web:${hidden[0]}`,
+			`web:${hidden[1]}`,
+			`web:${hidden[3]}`,
+		]);
+		expect(overview.linkedDoneCards[0]?.card).not.toHaveProperty("images");
+		expect(buildProjectsOverview([project("db", "/repos/db", dbBoard)]).linkedDoneCards).toEqual([]);
+	});
 });
