@@ -556,6 +556,33 @@ export const runtimeProjectsResponseSchema = z.object({
 });
 export type RuntimeProjectsResponse = z.infer<typeof runtimeProjectsResponseSchema>;
 
+/**
+ * sked fork: one card of the read-only "All projects" board. `columnId` of its column is the card's
+ * live column (`resolveLiveTaskColumnId`), and `session` is its live session when the project's
+ * sessions are loaded in this runtime. The card carries no images.
+ */
+export const runtimeProjectsOverviewCardSchema = z.object({
+	projectId: z.string(),
+	card: runtimeBoardCardSchema,
+	session: runtimeTaskSessionSummarySchema.nullable(),
+});
+export type RuntimeProjectsOverviewCard = z.infer<typeof runtimeProjectsOverviewCardSchema>;
+
+export const runtimeProjectsOverviewColumnSchema = z.object({
+	id: runtimeBoardColumnIdSchema,
+	title: z.string(),
+	cards: z.array(runtimeProjectsOverviewCardSchema),
+	/** Every card in this column across all projects; above `cards.length` when Done was capped. */
+	totalCount: z.number().int().nonnegative(),
+});
+export type RuntimeProjectsOverviewColumn = z.infer<typeof runtimeProjectsOverviewColumnSchema>;
+
+/** sked fork: the "All projects" board: the four columns, each project's cards in its board's order. */
+export const runtimeProjectsOverviewResponseSchema = z.object({
+	columns: z.array(runtimeProjectsOverviewColumnSchema),
+});
+export type RuntimeProjectsOverviewResponse = z.infer<typeof runtimeProjectsOverviewResponseSchema>;
+
 export const runtimeProjectAddRequestSchema = z
 	.object({
 		path: z.string().optional(),

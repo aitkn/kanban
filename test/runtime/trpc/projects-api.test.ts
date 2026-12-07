@@ -48,6 +48,7 @@ function createDefaultDeps(serverCwd: string): CreateProjectsApiDependencies {
 		buildProjectsPayload: vi.fn(async () => ({ currentProjectId: null, projects: [] })),
 		pickDirectoryPathFromSystemDialog: vi.fn(() => null),
 		serverCwd,
+		buildProjectsOverview: vi.fn(async () => ({ columns: [] })),
 	};
 }
 

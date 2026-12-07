@@ -2,6 +2,7 @@ import * as Collapsible from "@radix-ui/react-collapsible";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, ChevronUp, Ellipsis, ExternalLink, Info, Lightbulb, Plus, X } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { AllProjectsNavigationEntry } from "@/components/all-projects/all-projects-navigation-entry";
 import { canShowFeaturebaseFeedbackButton } from "@/components/featurebase-feedback-button";
 import { Button } from "@/components/ui/button";
 import { ClineIcon } from "@/components/ui/cline-icon";
@@ -64,6 +65,8 @@ export function ProjectNavigationPanel({
 	setExpandedSidebarWidth,
 	isCollapsed,
 	setSidebarCollapsed,
+	isAllProjectsViewActive = false,
+	onSelectAllProjects,
 }: {
 	projects: RuntimeProjectSummary[];
 	isLoadingProjects?: boolean;
@@ -83,6 +86,9 @@ export function ProjectNavigationPanel({
 	setExpandedSidebarWidth: (width: number) => void;
 	isCollapsed: boolean;
 	setSidebarCollapsed: (collapsed: boolean, persist?: boolean) => void;
+	/** sked fork: the read-only "All projects" board; its entry shows only with `onSelectAllProjects`. */
+	isAllProjectsViewActive?: boolean;
+	onSelectAllProjects?: () => void;
 }): React.ReactElement {
 	const sortedProjects = [...projects].sort((a, b) => a.path.localeCompare(b.path));
 	const shouldShowFeaturebaseFeedback = canShowFeaturebaseFeedbackButton({
@@ -222,6 +228,20 @@ export function ProjectNavigationPanel({
 						className="absolute top-0 right-0 bottom-0 w-1.5 cursor-ew-resize z-10"
 					/>
 				)}
+				{/* sked fork: the "All projects" board's entry. */}
+				{onSelectAllProjects ? (
+					<AllProjectsNavigationEntry
+						isActive={isAllProjectsViewActive}
+						isCollapsed
+						isMobile={isMobile}
+						onSelect={() => {
+							if (isMobile) {
+								setCollapsed(false);
+							}
+							onSelectAllProjects();
+						}}
+					/>
+				) : null}
 				{sortedProjects.map((project) => {
 					const isCurrent = currentProjectId === project.id;
 					const letter = project.name.charAt(0).toUpperCase();
@@ -357,6 +377,21 @@ export function ProjectNavigationPanel({
 									<ProjectRowSkeleton key={`project-skeleton-${index}`} />
 								))}
 							</div>
+						) : null}
+
+						{/* sked fork: the "All projects" board's entry. */}
+						{onSelectAllProjects && sortedProjects.length > 0 ? (
+							<AllProjectsNavigationEntry
+								isActive={isAllProjectsViewActive}
+								isCollapsed={false}
+								isMobile={isMobile}
+								onSelect={() => {
+									onSelectAllProjects();
+									if (isMobile) {
+										setCollapsed(true);
+									}
+								}}
+							/>
 						) : null}
 
 						{sortedProjects.map((project) => (
