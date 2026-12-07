@@ -262,6 +262,9 @@ export function BoardCard({
 	defaultClineModelId = null,
 	pendingPrerequisiteCount = 0,
 	taskReferences,
+	readOnly = false,
+	taskRefLabel,
+	draggableId = card.id,
 }: {
 	card: BoardCardModel;
 	index: number;
@@ -289,6 +292,16 @@ export function BoardCard({
 	pendingPrerequisiteCount?: number;
 	/** sked fork: resolves and opens the cards this card links to and from; without it no chips render. */
 	taskReferences?: TaskReferences;
+	/**
+	 * sked fork: the "All projects" board. No drag, no Start/Done/Restore/Commit/Open PR buttons and
+	 * no worktree line (the workspace metadata store holds the current project's tasks only); clicking
+	 * still opens the card. Pass no edit, link or action handlers with it.
+	 */
+	readOnly?: boolean;
+	/** sked fork: shown in place of the bare id, e.g. `db#c64f9` on the "All projects" board. */
+	taskRefLabel?: string;
+	/** sked fork: unique within its board; card ids repeat across projects on the "All projects" board. */
+	draggableId?: string;
 }): React.ReactElement {
 	const [isHovered, setIsHovered] = useState(false);
 	const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -300,7 +313,9 @@ export function BoardCard({
 	const [descriptionWidthFallback, setDescriptionWidthFallback] = useState(0);
 	const [descriptionFont, setDescriptionFont] = useState(DEFAULT_TEXT_MEASURE_FONT);
 	const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
-	const reviewWorkspaceSnapshot = useTaskWorkspaceSnapshotValue(card.id);
+	const storedWorkspaceSnapshot = useTaskWorkspaceSnapshotValue(card.id);
+	// sked fork: on the "All projects" board this id may be another project's card.
+	const reviewWorkspaceSnapshot = readOnly ? null : storedWorkspaceSnapshot;
 	const isTrashCard = columnId === "trash";
 	const isCardInteractive = !isTrashCard;
 	const descriptionWidth = descriptionRect.width > 0 ? descriptionRect.width : descriptionWidthFallback;
@@ -462,8 +477,9 @@ export function BoardCard({
 				}
 		: null;
 	// sked fork: a git action types its prompt and then Enter, which would answer an open permission dialog.
+	// sked fork: and none on the read-only "All projects" board.
 	const showReviewGitActions =
-		columnId === "review" && !isWaitingForApproval && (reviewWorkspaceSnapshot?.changedFiles ?? 0) > 0;
+		!readOnly && columnId === "review" && !isWaitingForApproval && (reviewWorkspaceSnapshot?.changedFiles ?? 0) > 0;
 	const isAnyGitActionLoading = isCommitLoading || isOpenPrLoading;
 	const cancelAutomaticActionLabel =
 		!isTrashCard && card.autoReviewEnabled ? getTaskAutoReviewCancelButtonLabel(card.autoReviewMode) : null;
@@ -507,7 +523,8 @@ export function BoardCard({
 	const activeDescriptionDisplay = isDescriptionExpanded ? descriptionDisplay.expanded : descriptionDisplay.collapsed;
 
 	return (
-		<Draggable draggableId={card.id} index={index} isDragDisabled={false}>
+		// sked fork: `draggableId` and `readOnly` serve the "All projects" board.
+		<Draggable draggableId={draggableId} index={index} isDragDisabled={readOnly}>
 			{(provided, snapshot) => {
 				const isDragging = snapshot.isDragging;
 				const draggableContent = (
@@ -562,7 +579,7 @@ export function BoardCard({
 						style={{
 							...provided.draggableProps.style,
 							marginBottom: 6,
-							cursor: "grab",
+							cursor: readOnly ? (isCardInteractive ? "pointer" : "default") : "grab",
 						}}
 						onMouseEnter={() => {
 							setIsHovered(true);
@@ -642,7 +659,7 @@ export function BoardCard({
 									)}
 								</div>
 								{/* sked fork: the card id, click to copy. */}
-								<TaskIdBadge taskId={card.id} muted={isTrashCard} />
+								<TaskIdBadge taskId={card.id} label={taskRefLabel} muted={isTrashCard} />
 								{/* sked fork: a blocked backlog card shows how many prerequisites (any board) are not done. */}
 								{columnId === "backlog" && pendingPrerequisiteCount > 0 ? (
 									<Tooltip
@@ -659,7 +676,8 @@ export function BoardCard({
 										</span>
 									</Tooltip>
 								) : null}
-								{columnId === "backlog" ? (
+								{/* sked fork: no board actions on the "All projects" board. */}
+								{readOnly ? null : columnId === "backlog" ? (
 									<Button
 										icon={<Play size={14} />}
 										variant="ghost"

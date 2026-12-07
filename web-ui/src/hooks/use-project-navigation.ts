@@ -36,6 +36,8 @@ export function parseRemovedProjectPathFromStreamError(streamError: string | nul
 
 interface UseProjectNavigationInput {
 	onProjectSwitchStart: () => void;
+	/** sked fork: a project was just added and is being opened (it leaves the "All projects" board). */
+	onProjectAdded?: (projectId: string) => void;
 }
 
 export interface UseProjectNavigationResult {
@@ -66,7 +68,10 @@ export interface UseProjectNavigationResult {
 	resetProjectNavigationState: () => void;
 }
 
-export function useProjectNavigation({ onProjectSwitchStart }: UseProjectNavigationInput): UseProjectNavigationResult {
+export function useProjectNavigation({
+	onProjectSwitchStart,
+	onProjectAdded,
+}: UseProjectNavigationInput): UseProjectNavigationResult {
 	const [requestedProjectId, setRequestedProjectId] = useState<string | null>(() => {
 		if (typeof window === "undefined") {
 			return null;
@@ -111,9 +116,11 @@ export function useProjectNavigation({ onProjectSwitchStart }: UseProjectNavigat
 	const handleAddProjectSuccess = useCallback(
 		(projectId: string) => {
 			setPendingAddedProjectId(projectId);
+			// sked fork: an added project opens on its own board, also from the "All projects" board.
+			onProjectAdded?.(projectId);
 			handleSelectProject(projectId);
 		},
-		[handleSelectProject],
+		[handleSelectProject, onProjectAdded],
 	);
 
 	const handleAddProject = useCallback(async () => {

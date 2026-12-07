@@ -8,6 +8,7 @@ import type { ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AddProjectDialog } from "@/components/add-project-dialog";
+import { AllProjectsBoard } from "@/components/all-projects/all-projects-board";
 import { notifyError, showAppToast } from "@/components/app-toaster";
 import { CardDetailView } from "@/components/card-detail-view";
 import { ClearTrashDialog } from "@/components/clear-trash-dialog";
@@ -37,6 +38,7 @@ import { createInitialBoardData } from "@/data/board-data";
 import { createIdleTaskSession } from "@/hooks/app-utils";
 import { KanbanAccessBlockedFallback } from "@/hooks/kanban-access-blocked-fallback";
 import { RuntimeDisconnectedFallback } from "@/hooks/runtime-disconnected-fallback";
+import { useAllProjectsView } from "@/hooks/use-all-projects-view";
 import { useAppHotkeys } from "@/hooks/use-app-hotkeys";
 import { useBoardInteractions } from "@/hooks/use-board-interactions";
 import { useCrossProjectTaskNavigation } from "@/hooks/use-cross-project-task-navigation";
@@ -51,6 +53,7 @@ import { useOpenWorkspace } from "@/hooks/use-open-workspace";
 import { usePersistentTerminalCleanup } from "@/hooks/use-persistent-terminal-cleanup";
 import { parseRemovedProjectPathFromStreamError, useProjectNavigation } from "@/hooks/use-project-navigation";
 import { useProjectUiState } from "@/hooks/use-project-ui-state";
+import { useProjectsOverview } from "@/hooks/use-projects-overview";
 import { useReviewReadyNotifications } from "@/hooks/use-review-ready-notifications";
 import { useShortcutActions } from "@/hooks/use-shortcut-actions";
 import { useStartupOnboarding } from "@/hooks/use-startup-onboarding";
@@ -104,6 +107,9 @@ export default function App(): ReactElement {
 		setPendingTaskStartAfterEditId(null);
 		taskEditorResetRef.current();
 	}, []);
+	// sked fork: the read-only "All projects" board (`?view=all`), shown over the current project.
+	const { isAllProjectsView, enterAllProjectsView, leaveAllProjectsView } = useAllProjectsView();
+	const handleProjectAdded = useCallback(() => leaveAllProjectsView("push"), [leaveAllProjectsView]);
 	const {
 		currentProjectId,
 		projects,
@@ -131,7 +137,16 @@ export default function App(): ReactElement {
 		resetProjectNavigationState,
 	} = useProjectNavigation({
 		onProjectSwitchStart: handleProjectSwitchStart,
+		onProjectAdded: handleProjectAdded,
 	});
+	const isAllProjectsBoardShown = isAllProjectsView && !hasNoProjects;
+	// sked fork: the current project's git history does not stay open (or polling) under the "All
+	// projects" board, nor reappear in a card opened from it, however the board was reached.
+	useEffect(() => {
+		if (isAllProjectsView) {
+			setIsGitHistoryOpen(false);
+		}
+	}, [isAllProjectsView]);
 	const activeNotificationWorkspaceId = navigationCurrentProjectId;
 	const isDocumentVisible = useDocumentVisibility();
 	const isInitialRuntimeLoad =
@@ -243,6 +258,12 @@ export default function App(): ReactElement {
 		onDetailClosed: () => {
 			setIsGitHistoryOpen(false);
 		},
+	});
+
+	// sked fork: read only while the board is on screen; a card opened from it hides it.
+	const { overview: projectsOverview, errorMessage: projectsOverviewErrorMessage } = useProjectsOverview({
+		enabled: isAllProjectsBoardShown && !selectedCard,
+		projects,
 	});
 
 	useEffect(() => {
@@ -546,7 +567,8 @@ export default function App(): ReactElement {
 			return;
 		}
 	}, [closeHomeTerminal, currentProjectId, hasNoProjects, isHomeTerminalOpen, selectedCard]);
-	const showHomeBottomTerminal = !selectedCard && !hasNoProjects && isHomeTerminalOpen;
+	// sked fork: no project terminal under the "All projects" board.
+	const showHomeBottomTerminal = !selectedCard && !hasNoProjects && !isAllProjectsBoardShown && isHomeTerminalOpen;
 	const homeTerminalSubtitle = useMemo(
 		() => workspacePath ?? navigationProjectPath ?? null,
 		[navigationProjectPath, workspacePath],
@@ -557,11 +579,12 @@ export default function App(): ReactElement {
 		setIsSettingsOpen(true);
 	}, []);
 	const handleToggleGitHistory = useCallback(() => {
-		if (hasNoProjects) {
+		// sked fork: the "All projects" board belongs to no project.
+		if (hasNoProjects || (isAllProjectsBoardShown && !selectedCard)) {
 			return;
 		}
 		setIsGitHistoryOpen((current) => !current);
-	}, [hasNoProjects]);
+	}, [hasNoProjects, isAllProjectsBoardShown, selectedCard]);
 	const handleCloseGitHistory = useCallback(() => {
 		setIsGitHistoryOpen(false);
 	}, []);
@@ -645,23 +668,47 @@ export default function App(): ReactElement {
 		setSelectedTaskId,
 		onCardSelect: handleCardSelect,
 		onEditTask: handleOpenEditTask,
+		onLeaveAllProjectsView: () => leaveAllProjectsView("replace"),
 	});
+
+	// sked fork: the "All projects" board is read-only and belongs to no project, so the board
+	// shortcuts (create, start all, home terminal) do nothing there.
+	const isAllProjectsBoardOnScreen = isAllProjectsBoardShown && !selectedCard;
+	const handleToggleHomeTerminalOutsideAllProjects = useCallback(() => {
+		if (!isAllProjectsBoardOnScreen) {
+			handleToggleHomeTerminal();
+		}
+	}, [handleToggleHomeTerminal, isAllProjectsBoardOnScreen]);
+	const handleStartAllBacklogTasksOutsideAllProjects = useCallback(() => {
+		if (!isAllProjectsBoardOnScreen) {
+			handleStartAllBacklogTasksFromBoard();
+		}
+	}, [handleStartAllBacklogTasksFromBoard, isAllProjectsBoardOnScreen]);
+	const handleSelectProjectFromNavigation = useCallback(
+		(projectId: string) => {
+			if (isAllProjectsView) {
+				leaveAllProjectsView("push");
+			}
+			handleSelectProject(projectId);
+		},
+		[handleSelectProject, isAllProjectsView, leaveAllProjectsView],
+	);
 
 	useAppHotkeys({
 		selectedCard,
 		isDetailTerminalOpen,
 		isHomeTerminalOpen: showHomeBottomTerminal,
 		isHomeGitHistoryOpen: !selectedCard && isGitHistoryOpen,
-		canUseCreateTaskShortcut: !hasNoProjects && currentProjectId !== null,
+		canUseCreateTaskShortcut: !hasNoProjects && currentProjectId !== null && !isAllProjectsBoardOnScreen,
 		handleToggleDetailTerminal,
-		handleToggleHomeTerminal,
+		handleToggleHomeTerminal: handleToggleHomeTerminalOutsideAllProjects,
 		handleToggleExpandDetailTerminal,
 		handleToggleExpandHomeTerminal: handleToggleExpandHomeTerminal,
 		handleOpenCreateTask,
 		handleOpenSettings,
 		handleToggleGitHistory,
 		handleCloseGitHistory,
-		onStartAllTasks: handleStartAllBacklogTasksFromBoard,
+		onStartAllTasks: handleStartAllBacklogTasksOutsideAllProjects,
 	});
 
 	useEffect(() => {
@@ -725,11 +772,13 @@ export default function App(): ReactElement {
 		sidebarLayout.setSidebarCollapsed(!sidebarLayout.isCollapsed);
 	}, [sidebarLayout]);
 
-	const navbarWorkspacePath = hasNoProjects ? undefined : activeWorkspacePath;
+	// sked fork: the "All projects" board shows no project path, git status or project actions in the top bar.
+	const navbarWorkspacePath = hasNoProjects || isAllProjectsBoardOnScreen ? undefined : activeWorkspacePath;
 	const navbarWorkspaceHint = hasNoProjects ? undefined : activeWorkspaceHint;
 	const navbarRuntimeHint = hasNoProjects ? undefined : runtimeHint;
 	const shouldHideProjectDependentTopBarActions =
-		!selectedCard && (isProjectSwitching || isAwaitingWorkspaceSnapshot || isWorkspaceMetadataPending);
+		!selectedCard &&
+		(isAllProjectsBoardShown || isProjectSwitching || isAwaitingWorkspaceSnapshot || isWorkspaceMetadataPending);
 
 	const {
 		openTargetOptions,
@@ -841,18 +890,19 @@ export default function App(): ReactElement {
 					<ProjectNavigationPanel
 						projects={displayedProjects}
 						isLoadingProjects={isProjectListLoading}
-						currentProjectId={navigationCurrentProjectId}
+						currentProjectId={isAllProjectsBoardShown ? null : navigationCurrentProjectId}
 						removingProjectId={removingProjectId}
-						activeSection={homeSidebarSection}
+						// sked fork: the "All projects" board has no Kanban agent panel.
+						activeSection={isAllProjectsBoardShown ? "projects" : homeSidebarSection}
 						onActiveSectionChange={setHomeSidebarSection}
-						canShowAgentSection={!hasNoProjects && Boolean(currentProjectId)}
+						canShowAgentSection={!hasNoProjects && Boolean(currentProjectId) && !isAllProjectsBoardShown}
 						agentSectionContent={homeSidebarAgentPanel}
 						selectedAgentId={settingsRuntimeProjectConfig?.selectedAgentId ?? null}
 						clineProviderSettings={settingsRuntimeProjectConfig?.clineProviderSettings ?? null}
 						featurebaseFeedbackState={featurebaseFeedbackState}
-						onSelectProject={(projectId) => {
-							void handleSelectProject(projectId);
-						}}
+						onSelectProject={handleSelectProjectFromNavigation}
+						isAllProjectsViewActive={isAllProjectsBoardShown}
+						onSelectAllProjects={enterAllProjectsView}
 						onRemoveProject={handleRemoveProject}
 						onAddProject={() => {
 							void handleAddProject();
@@ -873,7 +923,7 @@ export default function App(): ReactElement {
 						runtimeHint={navbarRuntimeHint}
 						selectedTaskId={selectedCard?.card.id ?? null}
 						selectedTaskBaseRef={selectedCard?.card.baseRef ?? null}
-						showHomeGitSummary={!hasNoProjects && !selectedCard}
+						showHomeGitSummary={!hasNoProjects && !selectedCard && !isAllProjectsBoardShown}
 						runningGitAction={selectedCard || hasNoProjects ? null : runningGitAction}
 						onGitFetch={
 							selectedCard
@@ -897,7 +947,11 @@ export default function App(): ReactElement {
 									}
 						}
 						onToggleTerminal={
-							hasNoProjects ? undefined : selectedCard ? handleToggleDetailTerminal : handleToggleHomeTerminal
+							hasNoProjects || isAllProjectsBoardOnScreen
+								? undefined
+								: selectedCard
+									? handleToggleDetailTerminal
+									: handleToggleHomeTerminal
 						}
 						isTerminalOpen={selectedCard ? isDetailTerminalOpen : showHomeBottomTerminal}
 						isTerminalLoading={selectedCard ? isDetailTerminalStarting : isHomeTerminalStarting}
@@ -916,7 +970,7 @@ export default function App(): ReactElement {
 						onOpenWorkspace={onOpenWorkspace}
 						canOpenWorkspace={canOpenWorkspace}
 						isOpeningWorkspace={isOpeningWorkspace}
-						onToggleGitHistory={hasNoProjects ? undefined : handleToggleGitHistory}
+						onToggleGitHistory={hasNoProjects || isAllProjectsBoardOnScreen ? undefined : handleToggleGitHistory}
 						isGitHistoryOpen={isGitHistoryOpen}
 						hideProjectDependentActions={shouldHideProjectDependentTopBarActions}
 					/>
@@ -926,7 +980,15 @@ export default function App(): ReactElement {
 							aria-hidden={selectedCard ? true : undefined}
 							style={selectedCard ? { visibility: "hidden" } : undefined}
 						>
-							{shouldShowProjectLoadingState ? (
+							{isAllProjectsBoardShown ? (
+								// sked fork: shown whatever the current project is doing; it is not this project's board.
+								<AllProjectsBoard
+									overview={projectsOverview}
+									errorMessage={projectsOverviewErrorMessage}
+									projects={projects}
+									onOpenCard={crossProjectTaskReferences.openOverviewTask}
+								/>
+							) : shouldShowProjectLoadingState ? (
 								<div className="flex flex-1 min-h-0 items-center justify-center bg-surface-0">
 									<Spinner size={30} />
 								</div>

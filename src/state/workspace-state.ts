@@ -33,7 +33,8 @@ const META_FILENAME = "meta.json";
 const INDEX_VERSION = 1;
 const WORKSPACE_ID_COLLISION_SUFFIX_LENGTH = 4;
 
-const BOARD_COLUMNS: Array<{ id: RuntimeBoardColumnId; title: string }> = [
+// sked fork: exported for the "All projects" board (`src/server/projects-overview.ts`).
+export const BOARD_COLUMNS: ReadonlyArray<{ id: RuntimeBoardColumnId; title: string }> = [
 	{ id: "backlog", title: "Backlog" },
 	{ id: "in_progress", title: "In Progress" },
 	{ id: "review", title: "Review" },

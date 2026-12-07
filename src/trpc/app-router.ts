@@ -64,6 +64,7 @@ import type {
 	RuntimeProjectDirectoryPickerResponse,
 	RuntimeProjectRemoveRequest,
 	RuntimeProjectRemoveResponse,
+	RuntimeProjectsOverviewResponse,
 	RuntimeProjectsResponse,
 	RuntimeRunUpdateResponse,
 	RuntimeShellSessionStartRequest,
@@ -159,6 +160,7 @@ import {
 	runtimeProjectDirectoryPickerResponseSchema,
 	runtimeProjectRemoveRequestSchema,
 	runtimeProjectRemoveResponseSchema,
+	runtimeProjectsOverviewResponseSchema,
 	runtimeProjectsResponseSchema,
 	runtimeRunUpdateResponseSchema,
 	runtimeShellSessionStartRequestSchema,
@@ -361,6 +363,8 @@ export interface RuntimeTrpcContext {
 	};
 	projectsApi: {
 		listProjects: (preferredWorkspaceId: string | null) => Promise<RuntimeProjectsResponse>;
+		/** sked fork: the read-only "All projects" board. */
+		getProjectsOverview: () => Promise<RuntimeProjectsOverviewResponse>;
 		addProject: (
 			preferredWorkspaceId: string | null,
 			input: RuntimeProjectAddRequest,
@@ -727,6 +731,10 @@ export const runtimeAppRouter = t.router({
 	projects: t.router({
 		list: t.procedure.output(runtimeProjectsResponseSchema).query(async ({ ctx }) => {
 			return await ctx.projectsApi.listProjects(ctx.requestedWorkspaceId);
+		}),
+		// sked fork: refetched by a browser showing the "All projects" board when projects_updated arrives.
+		overview: t.procedure.output(runtimeProjectsOverviewResponseSchema).query(async ({ ctx }) => {
+			return await ctx.projectsApi.getProjectsOverview();
 		}),
 		add: t.procedure
 			.input(runtimeProjectAddRequestSchema)

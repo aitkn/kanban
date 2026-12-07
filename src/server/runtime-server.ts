@@ -360,6 +360,8 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				collectProjectWorktreeTaskIdsForRemoval: deps.collectProjectWorktreeTaskIdsForRemoval,
 				warn: deps.warn,
 				buildProjectsPayload: deps.workspaceRegistry.buildProjectsPayload,
+				// sked fork: the read-only "All projects" board.
+				buildProjectsOverview: deps.workspaceRegistry.buildProjectsOverview,
 				pickDirectoryPathFromSystemDialog: deps.pickDirectoryPathFromSystemDialog,
 				serverCwd: process.cwd(),
 			}),

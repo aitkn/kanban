@@ -94,6 +94,45 @@ export function buildDetailTaskUrl(input: {
 	return `${input.pathname}${nextSearch ? `?${nextSearch}` : ""}${input.hash}`;
 }
 
+// sked fork: `?view=all` shows the read-only "All projects" board over the current project.
+const VIEW_QUERY_PARAM = "view";
+const ALL_PROJECTS_VIEW_VALUE = "all";
+
+export function parseAllProjectsViewFromSearch(search: string): boolean {
+	return new URLSearchParams(search).get(VIEW_QUERY_PARAM) === ALL_PROJECTS_VIEW_VALUE;
+}
+
+/** sked fork: the URL with the "All projects" view on or off; turning it on also closes the card detail. */
+export function buildAllProjectsViewUrl(input: {
+	pathname: string;
+	search: string;
+	hash: string;
+	isAllProjectsView: boolean;
+}): string {
+	const params = new URLSearchParams(input.search);
+	if (input.isAllProjectsView) {
+		params.set(VIEW_QUERY_PARAM, ALL_PROJECTS_VIEW_VALUE);
+		params.delete(DETAIL_TASK_QUERY_PARAM);
+	} else {
+		params.delete(VIEW_QUERY_PARAM);
+	}
+	const nextSearch = params.toString();
+	return `${input.pathname}${nextSearch ? `?${nextSearch}` : ""}${input.hash}`;
+}
+
+/**
+ * sked fork: a project's URL, keeping the "All projects" view when the current URL has it, so a card
+ * opened from that view (or from a chip in a card opened from it) returns to it when closed.
+ */
+export function buildProjectUrlKeepingView(projectId: string, currentSearch: string): string {
+	return buildAllProjectsViewUrl({
+		pathname: buildProjectPathname(projectId),
+		search: "",
+		hash: "",
+		isAllProjectsView: parseAllProjectsViewFromSearch(currentSearch),
+	});
+}
+
 export function createIdleTaskSession(taskId: string): RuntimeTaskSessionSummary {
 	return {
 		taskId,

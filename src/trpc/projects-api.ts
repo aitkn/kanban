@@ -5,6 +5,7 @@ import type {
 	RuntimeDirectoryListResponse,
 	RuntimeProjectAddResponse,
 	RuntimeProjectSummary,
+	RuntimeProjectsOverviewResponse,
 	RuntimeProjectTaskCounts,
 } from "../core/api-contract";
 import { parseDirectoryListRequest, parseProjectAddRequest, parseProjectRemoveRequest } from "../core/api-validation";
@@ -56,12 +57,16 @@ export interface CreateProjectsApiDependencies {
 	}>;
 	pickDirectoryPathFromSystemDialog: () => string | null;
 	serverCwd: string;
+	/** sked fork: the read-only "All projects" board (`WorkspaceRegistry.buildProjectsOverview`). */
+	buildProjectsOverview: () => Promise<RuntimeProjectsOverviewResponse>;
 }
 
 export function createProjectsApi(deps: CreateProjectsApiDependencies): RuntimeTrpcContext["projectsApi"] {
 	const filesystemRoot = resolve(deps.serverCwd, "/");
 
 	return {
+		// sked fork: the read-only "All projects" board.
+		getProjectsOverview: async () => await deps.buildProjectsOverview(),
 		listProjects: async (preferredWorkspaceId) => {
 			const payload = await deps.buildProjectsPayload(preferredWorkspaceId);
 			return {

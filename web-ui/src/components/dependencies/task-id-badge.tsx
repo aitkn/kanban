@@ -5,8 +5,19 @@ import { stopEvent } from "@/components/dependencies/stop-event";
 import { cn } from "@/components/ui/cn";
 import { useCopyToClipboard } from "@/utils/react-use";
 
-/** sked fork: the card's own id; clicking copies it without opening or dragging the card. */
-export function TaskIdBadge({ taskId, muted = false }: { taskId: string; muted?: boolean }): React.ReactElement {
+/**
+ * sked fork: the card's own id; clicking copies it without opening or dragging the card. `label`
+ * replaces the shown text (`db#c64f9` on the "All projects" board); the id alone is copied.
+ */
+export function TaskIdBadge({
+	taskId,
+	label,
+	muted = false,
+}: {
+	taskId: string;
+	label?: string;
+	muted?: boolean;
+}): React.ReactElement {
 	const [copyState, copyToClipboard] = useCopyToClipboard();
 
 	useEffect(() => {
@@ -37,7 +48,7 @@ export function TaskIdBadge({ taskId, muted = false }: { taskId: string; muted?:
 				muted ? "text-text-tertiary/70" : "text-text-tertiary",
 			)}
 		>
-			{taskId}
+			{label ?? taskId}
 		</button>
 	);
 }

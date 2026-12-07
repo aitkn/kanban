@@ -5,6 +5,7 @@ import type {
 	RuntimeProjectDependentTask,
 	RuntimeProjectReferencedTask,
 	RuntimeProjectSummary,
+	RuntimeProjectsOverviewResponse,
 	RuntimeProjectTaskCounts,
 	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceStateResponse,
@@ -36,6 +37,7 @@ import {
 	readLiveSessionStates,
 	writeLiveSessionStates,
 } from "./live-session-states";
+import { buildProjectsOverview } from "./projects-overview";
 
 export interface WorkspaceRegistryScope {
 	workspaceId: string;
@@ -119,6 +121,12 @@ export interface WorkspaceRegistry {
 	}>;
 	/** sked fork: every project's board and live sessions, read the way `buildProjectsPayload` reads them. */
 	loadProjectBoards: () => Promise<ProjectBoardSnapshot[]>;
+	/**
+	 * sked fork: the read-only "All projects" board, from the boards the last `buildProjectsPayload`
+	 * (or `loadProjectBoards`) read and the sessions in memory now. It reads no board itself unless
+	 * neither has run yet.
+	 */
+	buildProjectsOverview: () => Promise<RuntimeProjectsOverviewResponse>;
 	resolveWorkspaceForStream: (
 		requestedWorkspaceId: string | null,
 		options?: {
@@ -479,10 +487,45 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		return response;
 	};
 
-	const summarizeProjects = async (projects: readonly RuntimeWorkspaceIndexEntry[]) =>
-		await Promise.all(
+	// sked fork: the newest full read of every project's board, which the "All projects" board is
+	// built from. Reads overlap (every projects_updated starts one), so an older read that finishes
+	// later must not replace a newer one.
+	let summarizeProjectsSequence = 0;
+	let latestSummarizedProjects: {
+		sequence: number;
+		projects: Array<{ project: RuntimeWorkspaceIndexEntry; board: RuntimeBoardData | null }>;
+	} | null = null;
+
+	const summarizeProjects = async (projects: readonly RuntimeWorkspaceIndexEntry[]) => {
+		summarizeProjectsSequence += 1;
+		const sequence = summarizeProjectsSequence;
+		const summarized = await Promise.all(
 			projects.map(async (project) => ({ project, ...(await summarizeProject(project.workspaceId)) })),
 		);
+		if (!latestSummarizedProjects || latestSummarizedProjects.sequence < sequence) {
+			latestSummarizedProjects = {
+				sequence,
+				projects: summarized.map(({ project, board }) => ({ project, board })),
+			};
+		}
+		return summarized;
+	};
+
+	const buildProjectsOverviewFromLastRead = async (): Promise<RuntimeProjectsOverviewResponse> => {
+		const projects =
+			latestSummarizedProjects?.projects ?? (await summarizeProjects(await listWorkspaceIndexEntries()));
+		return buildProjectsOverview(
+			projects.map(({ project, board }) => {
+				// Only a project whose terminal manager is loaded has live sessions; the others show
+				// their saved column, as cross-project chips do.
+				const sessionsByTaskId = new Map<string, RuntimeTaskSessionSummary>();
+				for (const summary of getTerminalManagerForWorkspace(project.workspaceId)?.listSummaries() ?? []) {
+					sessionsByTaskId.set(summary.taskId, summary);
+				}
+				return { workspaceId: project.workspaceId, repoPath: project.repoPath, board, sessionsByTaskId };
+			}),
+		);
+	};
 
 	const loadProjectBoards = async (): Promise<ProjectBoardSnapshot[]> =>
 		(await summarizeProjects(await listWorkspaceIndexEntries())).map(({ project, board, sessionsByTaskId }) => ({
@@ -658,6 +701,7 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		createProjectSummary: toProjectSummary,
 		buildWorkspaceStateSnapshot,
 		buildProjectsPayload,
+		buildProjectsOverview: buildProjectsOverviewFromLastRead,
 		loadProjectBoards,
 		resolveWorkspaceForStream,
 		listManagedWorkspaces: () => {
