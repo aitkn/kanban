@@ -580,6 +580,11 @@ export type RuntimeProjectsOverviewColumn = z.infer<typeof runtimeProjectsOvervi
 /** sked fork: the "All projects" board: the four columns, each project's cards in its board's order. */
 export const runtimeProjectsOverviewResponseSchema = z.object({
 	columns: z.array(runtimeProjectsOverviewColumnSchema),
+	/**
+	 * Done cards left out by the cap that a shown card is linked to, either way, so its link
+	 * chips can still name them. Only those, so it stays bounded by the shown cards' links.
+	 */
+	linkedDoneCards: z.array(z.object({ projectId: z.string(), card: runtimeBoardCardSchema })),
 });
 export type RuntimeProjectsOverviewResponse = z.infer<typeof runtimeProjectsOverviewResponseSchema>;
 

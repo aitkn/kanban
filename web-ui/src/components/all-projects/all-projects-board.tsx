@@ -2,7 +2,9 @@ import { DragDropContext, Droppable } from "@hello-pangea/dnd";
 import { formatProjectTaskRef } from "@runtime-project-short-name";
 import { useMemo } from "react";
 
+import { useAllProjectsTaskReferences } from "@/components/all-projects/use-all-projects-task-references";
 import { BoardCard } from "@/components/board-card";
+import type { TaskReferences } from "@/components/dependencies/use-task-reference-navigation";
 import { ColumnIndicator } from "@/components/ui/column-indicator";
 import { Spinner } from "@/components/ui/spinner";
 import type {
@@ -21,11 +23,13 @@ function AllProjectsColumn({
 	column,
 	shortNames,
 	projectPathById,
+	taskReferencesFor,
 	onOpenCard,
 }: {
 	column: RuntimeProjectsOverviewColumn;
 	shortNames: ReadonlyMap<string, string>;
 	projectPathById: ReadonlyMap<string, string>;
+	taskReferencesFor: (projectId: string) => TaskReferences;
 	onOpenCard: (projectId: string, taskId: string) => void;
 }): React.ReactElement {
 	const hiddenCount = column.totalCount - column.cards.length;
@@ -53,6 +57,7 @@ function AllProjectsColumn({
 								sessionSummary={item.session ?? undefined}
 								workspacePath={projectPathById.get(item.projectId) ?? null}
 								readOnly
+								taskReferences={taskReferencesFor(item.projectId)}
 								taskRefLabel={formatProjectTaskRef(
 									{ projectId: item.projectId, taskId: item.card.id },
 									shortNames,
@@ -75,8 +80,8 @@ function AllProjectsColumn({
 
 /**
  * sked fork: the read-only "All projects" board: every project's cards in their live columns,
- * labelled `<shortName>#<taskId>`. Nothing here edits a board; clicking a card opens it on its
- * own project the way clicking it there does.
+ * labelled `<shortName>#<taskId>`, with their link chips. Nothing here edits a board; clicking a
+ * card or a chip opens that card on its own project the way clicking it there does.
  */
 export function AllProjectsBoard({
 	overview,
@@ -94,6 +99,7 @@ export function AllProjectsBoard({
 		[projects],
 	);
 	const projectPathById = useMemo(() => new Map(projects.map((project) => [project.id, project.path])), [projects]);
+	const taskReferencesFor = useAllProjectsTaskReferences({ overview, projects, onOpenCard });
 
 	if (!overview) {
 		return (
@@ -118,6 +124,7 @@ export function AllProjectsBoard({
 							column={column}
 							shortNames={shortNames}
 							projectPathById={projectPathById}
+							taskReferencesFor={taskReferencesFor}
 							onOpenCard={onOpenCard}
 						/>
 					))}

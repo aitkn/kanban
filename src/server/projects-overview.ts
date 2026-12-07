@@ -31,6 +31,39 @@ function toOverviewCard(card: RuntimeBoardCard): RuntimeBoardCard {
 	return rest;
 }
 
+function cardKey(projectId: string, taskId: string): string {
+	return `${projectId}\u0000${taskId}`;
+}
+
+/** The cards `card` (on `projectId`'s board) depends on, as keys: a ref without a project is on the same board. */
+function prerequisiteKeys(projectId: string, card: RuntimeBoardCard): string[] {
+	return (card.dependsOn ?? []).map((ref) => cardKey(ref.projectId ?? projectId, ref.taskId));
+}
+
+/**
+ * The capped-out Done cards that a shown card depends on, or that depend on a shown card. Their
+ * link chips would otherwise read "card deleted" or go missing from "Needed by".
+ */
+function selectLinkedDoneCards(
+	shownCards: readonly RuntimeProjectsOverviewCard[],
+	hiddenDoneCards: readonly { projectId: string; card: RuntimeBoardCard }[],
+): RuntimeProjectsOverviewResponse["linkedDoneCards"] {
+	if (hiddenDoneCards.length === 0) {
+		return [];
+	}
+	const shownKeys = new Set(shownCards.map(({ projectId, card }) => cardKey(projectId, card.id)));
+	const shownPrerequisiteKeys = new Set(
+		shownCards.flatMap(({ projectId, card }) => prerequisiteKeys(projectId, card)),
+	);
+	return hiddenDoneCards
+		.filter(
+			({ projectId, card }) =>
+				shownPrerequisiteKeys.has(cardKey(projectId, card.id)) ||
+				prerequisiteKeys(projectId, card).some((key) => shownKeys.has(key)),
+		)
+		.map(({ projectId, card }) => ({ projectId, card: toOverviewCard(card) }));
+}
+
 /**
  * Projects in the order the project list shows them (by path), each project's cards in its
  * board's order. A project whose board could not be read contributes nothing.
@@ -40,6 +73,7 @@ export function buildProjectsOverview(projects: readonly ProjectBoardForOverview
 		BOARD_COLUMNS.map((column) => [column.id, []]),
 	);
 	const totalCountByColumnId = new Map<RuntimeBoardColumnId, number>(BOARD_COLUMNS.map((column) => [column.id, 0]));
+	const hiddenDoneCards: { projectId: string; card: RuntimeBoardCard }[] = [];
 	const sortedProjects = [...projects].sort((a, b) => a.repoPath.localeCompare(b.repoPath));
 	for (const { workspaceId, board, sessionsByTaskId } of sortedProjects) {
 		let doneCardCount = 0;
@@ -51,6 +85,7 @@ export function buildProjectsOverview(projects: readonly ProjectBoardForOverview
 				if (columnId === "trash") {
 					doneCardCount += 1;
 					if (doneCardCount > OVERVIEW_DONE_CARDS_PER_PROJECT) {
+						hiddenDoneCards.push({ projectId: workspaceId, card });
 						continue;
 					}
 				}
@@ -65,5 +100,6 @@ export function buildProjectsOverview(projects: readonly ProjectBoardForOverview
 			cards: cardsByColumnId.get(column.id) ?? [],
 			totalCount: totalCountByColumnId.get(column.id) ?? 0,
 		})),
+		linkedDoneCards: selectLinkedDoneCards([...cardsByColumnId.values()].flat(), hiddenDoneCards),
 	};
 }

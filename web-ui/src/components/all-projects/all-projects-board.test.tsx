@@ -1,4 +1,4 @@
-// sked fork: the "All projects" board is read-only and labels every card with its project.
+// sked fork: the "All projects" board is read-only, labels every card with its project and shows its link chips.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,26 +6,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AllProjectsBoard } from "@/components/all-projects/all-projects-board";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type {
+	RuntimeBoardCard,
 	RuntimeBoardColumnId,
 	RuntimeProjectSummary,
 	RuntimeProjectsOverviewCard,
 	RuntimeProjectsOverviewResponse,
 } from "@/runtime/types";
 
-function item(projectId: string, id: string): RuntimeProjectsOverviewCard {
+const mockShowAppToast = vi.hoisted(() => vi.fn());
+vi.mock("@/components/app-toaster", () => ({ showAppToast: mockShowAppToast }));
+
+function boardCard(id: string, dependsOn?: RuntimeBoardCard["dependsOn"]): RuntimeBoardCard {
 	return {
-		projectId,
-		card: {
-			id,
-			title: `Title ${id}`,
-			prompt: `Title ${id}`,
-			startInPlanMode: false,
-			baseRef: "main",
-			createdAt: 1,
-			updatedAt: 1,
-		},
-		session: null,
+		id,
+		title: `Title ${id}`,
+		prompt: `Title ${id}`,
+		startInPlanMode: false,
+		baseRef: "main",
+		createdAt: 1,
+		updatedAt: 1,
+		...(dependsOn ? { dependsOn } : {}),
 	};
+}
+
+function item(projectId: string, id: string, dependsOn?: RuntimeBoardCard["dependsOn"]): RuntimeProjectsOverviewCard {
+	return { projectId, card: boardCard(id, dependsOn), session: null };
 }
 
 function column(
@@ -39,11 +44,19 @@ function column(
 
 const overview: RuntimeProjectsOverviewResponse = {
 	columns: [
-		column("backlog", "Backlog", [item("skedai-db", "back1")]),
+		// back1 waits on a card on its own board, one on web's, and a Done card of web's left out by the cap.
+		column("backlog", "Backlog", [
+			item("skedai-db", "back1", [
+				{ taskId: "revw1" },
+				{ projectId: "skedai-web", taskId: "prog1" },
+				{ projectId: "skedai-web", taskId: "old9" },
+			]),
+		]),
 		column("in_progress", "In Progress", [item("skedai-web", "prog1")]),
 		column("review", "Review", [item("skedai-db", "revw1")]),
 		column("trash", "Done", [item("skedai-web", "done1")], 9),
 	],
+	linkedDoneCards: [{ projectId: "skedai-web", card: boardCard("old9") }],
 };
 
 const projects: RuntimeProjectSummary[] = [
@@ -71,6 +84,7 @@ describe("AllProjectsBoard (sked fork)", () => {
 	beforeEach(() => {
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		onOpenCard = vi.fn<(projectId: string, taskId: string) => void>();
+		mockShowAppToast.mockReset();
 		container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
@@ -157,5 +171,46 @@ describe("AllProjectsBoard (sked fork)", () => {
 
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain("runtime unreachable");
 		expect(cardElement("revw1")).toBeTruthy();
+	});
+
+	function chip(group: "Depends on" | "Needed by", taskId: string, label: string): HTMLButtonElement {
+		const row = cardElement(taskId).querySelector(`[role="group"][aria-label="${group}"]`);
+		const button = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+			(candidate) => candidate.textContent === label,
+		);
+		if (!button) {
+			throw new Error(`No ${group} chip ${label} on ${taskId}`);
+		}
+		return button;
+	}
+
+	it("shows each card's links in both directions, on its own board and others', in their live columns", async () => {
+		await render();
+
+		expect(chip("Depends on", "back1", "revw1").dataset.referenceState).toBe("review");
+		expect(chip("Depends on", "back1", "web#prog1").dataset.referenceState).toBe("in_progress");
+		// A Done card the cap left out still resolves; it does not read "card deleted".
+		expect(chip("Depends on", "back1", "web#old9").dataset.referenceState).toBe("trash");
+		expect(chip("Needed by", "revw1", "back1").dataset.referenceState).toBe("backlog");
+		expect(chip("Needed by", "prog1", "db#back1").dataset.referenceState).toBe("backlog");
+		expect(container.querySelector('[title="Remove link"]')).toBeNull();
+	});
+
+	it("opens a chip's card as clicking that card does, and explains a Done one instead", async () => {
+		await render();
+
+		await act(async () => {
+			chip("Depends on", "back1", "web#prog1").click();
+			chip("Needed by", "revw1", "back1").click();
+			chip("Depends on", "back1", "web#old9").click();
+		});
+
+		expect(onOpenCard.mock.calls).toEqual([
+			["skedai-web", "prog1"],
+			["skedai-db", "back1"],
+		]);
+		expect(mockShowAppToast).toHaveBeenCalledWith(
+			expect.objectContaining({ message: expect.stringContaining("web#old9") }),
+		);
 	});
 });
