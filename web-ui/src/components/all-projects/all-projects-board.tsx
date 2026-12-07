@@ -104,17 +104,25 @@ export function AllProjectsBoard({
 	}
 	return (
 		<DragDropContext onDragEnd={noop}>
-			<section className="kb-board" data-testid="all-projects-board" aria-label="All projects">
-				{overview.columns.map((column) => (
-					<AllProjectsColumn
-						key={column.id}
-						column={column}
-						shortNames={shortNames}
-						projectPathById={projectPathById}
-						onOpenCard={onOpenCard}
-					/>
-				))}
-			</section>
+			<div className="flex flex-1 min-h-0 min-w-0 flex-col">
+				{/* The last good board stays up; a failed refresh says so instead of hiding behind it. */}
+				{errorMessage ? (
+					<div role="alert" className="px-3 pt-2 text-xs text-status-red">
+						Could not refresh all projects: {errorMessage}
+					</div>
+				) : null}
+				<section className="kb-board" data-testid="all-projects-board" aria-label="All projects">
+					{overview.columns.map((column) => (
+						<AllProjectsColumn
+							key={column.id}
+							column={column}
+							shortNames={shortNames}
+							projectPathById={projectPathById}
+							onOpenCard={onOpenCard}
+						/>
+					))}
+				</section>
+			</div>
 		</DragDropContext>
 	);
 }

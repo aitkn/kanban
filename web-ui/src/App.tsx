@@ -107,6 +107,9 @@ export default function App(): ReactElement {
 		setPendingTaskStartAfterEditId(null);
 		taskEditorResetRef.current();
 	}, []);
+	// sked fork: the read-only "All projects" board (`?view=all`), shown over the current project.
+	const { isAllProjectsView, enterAllProjectsView, leaveAllProjectsView } = useAllProjectsView();
+	const handleProjectAdded = useCallback(() => leaveAllProjectsView("push"), [leaveAllProjectsView]);
 	const {
 		currentProjectId,
 		projects,
@@ -134,10 +137,16 @@ export default function App(): ReactElement {
 		resetProjectNavigationState,
 	} = useProjectNavigation({
 		onProjectSwitchStart: handleProjectSwitchStart,
+		onProjectAdded: handleProjectAdded,
 	});
-	// sked fork: the read-only "All projects" board (`?view=all`), shown over the current project.
-	const { isAllProjectsView, enterAllProjectsView, leaveAllProjectsView } = useAllProjectsView();
 	const isAllProjectsBoardShown = isAllProjectsView && !hasNoProjects;
+	// sked fork: the current project's git history does not stay open (or polling) under the "All
+	// projects" board, nor reappear in a card opened from it, however the board was reached.
+	useEffect(() => {
+		if (isAllProjectsView) {
+			setIsGitHistoryOpen(false);
+		}
+	}, [isAllProjectsView]);
 	const activeNotificationWorkspaceId = navigationCurrentProjectId;
 	const isDocumentVisible = useDocumentVisibility();
 	const isInitialRuntimeLoad =

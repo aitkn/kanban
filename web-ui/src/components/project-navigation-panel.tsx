@@ -229,7 +229,7 @@ export function ProjectNavigationPanel({
 					/>
 				)}
 				{/* sked fork: the "All projects" board's entry. */}
-				{onSelectAllProjects ? (
+				{onSelectAllProjects && sortedProjects.length > 0 ? (
 					<AllProjectsNavigationEntry
 						isActive={isAllProjectsViewActive}
 						isCollapsed

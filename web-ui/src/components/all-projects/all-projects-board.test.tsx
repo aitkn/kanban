@@ -83,11 +83,16 @@ describe("AllProjectsBoard (sked fork)", () => {
 		container.remove();
 	});
 
-	async function render(): Promise<void> {
+	async function render(errorMessage: string | null = null): Promise<void> {
 		await act(async () => {
 			root.render(
 				<TooltipProvider>
-					<AllProjectsBoard overview={overview} errorMessage={null} projects={projects} onOpenCard={onOpenCard} />
+					<AllProjectsBoard
+						overview={overview}
+						errorMessage={errorMessage}
+						projects={projects}
+						onOpenCard={onOpenCard}
+					/>
 				</TooltipProvider>,
 			);
 		});
@@ -145,5 +150,12 @@ describe("AllProjectsBoard (sked fork)", () => {
 		const done = container.querySelector('[data-column-id="trash"]');
 		expect(done?.textContent).toContain("9");
 		expect(done?.textContent).toContain("8 more on the project boards");
+	});
+
+	it("keeps the last board when a refresh fails, and says it failed", async () => {
+		await render("runtime unreachable");
+
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("runtime unreachable");
+		expect(cardElement("revw1")).toBeTruthy();
 	});
 });
