@@ -10,8 +10,8 @@ Download the tarball from the newest release on
 replaces the official `kanban` command:
 
 ```bash
-npm i -g https://github.com/aitkn/kanban/releases/download/v0.1.70-sked.15/kanban-0.1.70-sked.15.tgz
-kanban --version   # 0.1.70-sked.15
+npm i -g https://github.com/aitkn/kanban/releases/download/v0.1.70-sked.16/kanban-0.1.70-sked.16.tgz
+kanban --version   # 0.1.70-sked.16
 ```
 
 To go back to the official build: `npm i -g kanban@latest`.
