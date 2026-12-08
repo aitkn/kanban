@@ -5,6 +5,7 @@ import type {
 	RuntimeDirectoryListResponse,
 	RuntimeProjectAddResponse,
 	RuntimeProjectSummary,
+	RuntimeProjectsClearDoneResponse,
 	RuntimeProjectsOverviewResponse,
 	RuntimeProjectTaskCounts,
 } from "../core/api-contract";
@@ -59,6 +60,8 @@ export interface CreateProjectsApiDependencies {
 	serverCwd: string;
 	/** sked fork: the read-only "All projects" board (`WorkspaceRegistry.buildProjectsOverview`). */
 	buildProjectsOverview: () => Promise<RuntimeProjectsOverviewResponse>;
+	/** sked fork: "Clear Done" on the "All projects" board (`clearDoneOnAllProjects`). */
+	clearDoneOnAllProjects: () => Promise<RuntimeProjectsClearDoneResponse>;
 }
 
 export function createProjectsApi(deps: CreateProjectsApiDependencies): RuntimeTrpcContext["projectsApi"] {
@@ -67,6 +70,8 @@ export function createProjectsApi(deps: CreateProjectsApiDependencies): RuntimeT
 	return {
 		// sked fork: the read-only "All projects" board.
 		getProjectsOverview: async () => await deps.buildProjectsOverview(),
+		// sked fork: "Clear Done" on the "All projects" board.
+		clearDoneOnAllProjects: async () => await deps.clearDoneOnAllProjects(),
 		listProjects: async (preferredWorkspaceId) => {
 			const payload = await deps.buildProjectsPayload(preferredWorkspaceId);
 			return {

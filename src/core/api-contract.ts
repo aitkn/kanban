@@ -588,6 +588,15 @@ export const runtimeProjectsOverviewResponseSchema = z.object({
 });
 export type RuntimeProjectsOverviewResponse = z.infer<typeof runtimeProjectsOverviewResponseSchema>;
 
+/** sked fork: "Clear Done" on the "All projects" board, across every project. */
+export const runtimeProjectsClearDoneResponseSchema = z.object({
+	clearedTaskCount: z.number().int().nonnegative(),
+	clearedProjectCount: z.number().int().nonnegative(),
+	/** Projects whose board could not be changed; the others were cleared. */
+	failedProjects: z.array(z.object({ projectId: z.string(), error: z.string() })),
+});
+export type RuntimeProjectsClearDoneResponse = z.infer<typeof runtimeProjectsClearDoneResponseSchema>;
+
 export const runtimeProjectAddRequestSchema = z
 	.object({
 		path: z.string().optional(),

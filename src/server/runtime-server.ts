@@ -50,11 +50,16 @@ import { createHooksApi } from "../trpc/hooks-api";
 import { createProjectsApi } from "../trpc/projects-api";
 import { createRuntimeApi } from "../trpc/runtime-api";
 import { createWorkspaceApi } from "../trpc/workspace-api";
-import { ensureTaskWorktreeIfDoesntExist, isTaskWorktreeUntouched } from "../workspace/task-worktree";
+import {
+	deleteTaskWorktree,
+	ensureTaskWorktreeIfDoesntExist,
+	isTaskWorktreeUntouched,
+} from "../workspace/task-worktree";
 import { getWebUiDir, normalizeRequestPath, readAsset } from "./assets";
 import { createCrossProjectAutoStarter, moveBacklogTaskToInProgressOnBoard } from "./cross-project-auto-start";
 import { type CrossProjectUnlinkDependencies, unlinkCrossProjectDependent } from "./cross-project-unlink";
 import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
+import { type ClearDoneDependencies, clearDoneOnAllProjects } from "./projects-clear-done";
 import { createRunningDependentNotifier } from "./running-dependent-notifier";
 import type { RuntimeStateHub } from "./runtime-state-hub";
 import { submitTaskSessionPrompt } from "./task-session-prompt";
@@ -279,6 +284,26 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		},
 	};
 
+	// sked fork: "Clear Done" on the "All projects" board.
+	const clearDoneDependencies: ClearDoneDependencies = {
+		listProjects: listWorkspaceIndexEntries,
+		getLiveSessions: (workspaceId) =>
+			new Map(
+				(deps.workspaceRegistry.getTerminalManagerForWorkspace(workspaceId)?.listSummaries() ?? []).map(
+					(summary) => [summary.taskId, summary],
+				),
+			),
+		mutateWorkspaceState,
+		notifyWorkspaceStateUpdated: (scope) => {
+			void deps.runtimeStateHub.broadcastRuntimeWorkspaceStateUpdated(scope.workspaceId, scope.workspacePath);
+		},
+		notifyProjectsUpdated: () => {
+			void deps.runtimeStateHub.broadcastRuntimeProjectsUpdated(deps.workspaceRegistry.getActiveWorkspaceId());
+		},
+		deleteTaskWorktree,
+		warn: deps.warn,
+	};
+
 	const buildRuntimeApi = () =>
 		createRuntimeApi({
 			getActiveWorkspaceId: deps.workspaceRegistry.getActiveWorkspaceId,
@@ -362,6 +387,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				buildProjectsPayload: deps.workspaceRegistry.buildProjectsPayload,
 				// sked fork: the read-only "All projects" board.
 				buildProjectsOverview: deps.workspaceRegistry.buildProjectsOverview,
+				clearDoneOnAllProjects: async () => (await clearDoneOnAllProjects(clearDoneDependencies)).response,
 				pickDirectoryPathFromSystemDialog: deps.pickDirectoryPathFromSystemDialog,
 				serverCwd: process.cwd(),
 			}),

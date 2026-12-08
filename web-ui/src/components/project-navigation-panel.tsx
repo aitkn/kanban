@@ -1,7 +1,15 @@
 import * as Collapsible from "@radix-ui/react-collapsible";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, ChevronUp, Ellipsis, ExternalLink, Info, Lightbulb, Plus, X } from "lucide-react";
-import { type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import {
+	type MouseEvent as ReactMouseEvent,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { AllProjectsNavigationEntry } from "@/components/all-projects/all-projects-navigation-entry";
 import { canShowFeaturebaseFeedbackButton } from "@/components/featurebase-feedback-button";
 import { Button } from "@/components/ui/button";
@@ -30,6 +38,7 @@ import {
 } from "@/storage/local-storage-store";
 import { formatPathForDisplay } from "@/utils/path-display";
 import { isMacPlatform, modifierKeyLabel } from "@/utils/platform";
+import { buildProjectColorById } from "@/utils/project-colors";
 import { useUnmount, useWindowEvent } from "@/utils/react-use";
 
 const COLLAPSED_WIDTH = 48;
@@ -91,6 +100,8 @@ export function ProjectNavigationPanel({
 	onSelectAllProjects?: () => void;
 }): React.ReactElement {
 	const sortedProjects = [...projects].sort((a, b) => a.path.localeCompare(b.path));
+	// sked fork: the colour each project's cards carry on the "All projects" board.
+	const projectColorById = useMemo(() => buildProjectColorById(projects), [projects]);
 	const shouldShowFeaturebaseFeedback = canShowFeaturebaseFeedbackButton({
 		selectedAgentId,
 		clineProviderSettings,
@@ -398,6 +409,7 @@ export function ProjectNavigationPanel({
 							<ProjectRow
 								key={project.id}
 								project={project}
+								projectColor={projectColorById.get(project.id)}
 								isCurrent={currentProjectId === project.id}
 								removingProjectId={removingProjectId}
 								onSelect={(projectId) => {
@@ -725,12 +737,14 @@ function ProjectRowSkeleton(): React.ReactElement {
 
 function ProjectRow({
 	project,
+	projectColor,
 	isCurrent,
 	removingProjectId,
 	onSelect,
 	onRemove,
 }: {
 	project: RuntimeProjectSummary;
+	projectColor: string | undefined;
 	isCurrent: boolean;
 	removingProjectId: string | null;
 	onSelect: (id: string) => void;
@@ -793,11 +807,20 @@ function ProjectRow({
 			<div className="flex-1 min-w-0">
 				<div
 					className={cn(
-						"font-medium whitespace-nowrap overflow-hidden text-ellipsis text-sm",
+						"flex items-center gap-1.5 font-medium whitespace-nowrap overflow-hidden text-sm",
 						isCurrent ? "text-accent-fg" : "text-text-primary",
 					)}
 				>
-					{project.name}
+					{/* sked fork: the colour this project's cards carry on the "All projects" board. */}
+					{projectColor ? (
+						<span
+							aria-hidden
+							data-project-color={projectColor}
+							className="size-2 shrink-0 rounded-full"
+							style={{ backgroundColor: projectColor }}
+						/>
+					) : null}
+					<span className="min-w-0 overflow-hidden text-ellipsis">{project.name}</span>
 				</div>
 				<div
 					className={cn(
