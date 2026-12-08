@@ -3,12 +3,16 @@
 // that it was their last open prerequisite (`running-dependent-notifier.ts`). It runs in the runtime
 // because the waiting project may not be open in any browser; same-board auto-start stays with the
 // caller that moved the card (`kanban task done`, the web UI), which already holds that board.
+// It also starts a Backlog card by hand from the "All projects" board (`startTask`), whose project is
+// usually not the one open in the browser: the same steps, behind the same prerequisite check as
+// `kanban task start`, and in the same queue, so a manual start and an auto-start never race.
 
 import type {
 	RuntimeBoardCard,
 	RuntimeBoardData,
 	RuntimeCrossProjectAutoStartedTask,
 	RuntimeCrossProjectAutoStartResponse,
+	RuntimeProjectsStartTaskResponse,
 	RuntimeTaskSessionStartRequest,
 	RuntimeTaskSessionStartResponse,
 	RuntimeTaskSessionSummary,
@@ -61,8 +65,19 @@ export interface StartCrossProjectDependentsInput {
 	) => Promise<RuntimeTaskSessionStartResponse>;
 }
 
+export interface StartProjectTaskInput {
+	/** The project whose board the card is on; usually not the one open in the browser. */
+	projectId: string;
+	taskId: string;
+	/** "Start anyway": start the card even while some of its prerequisites are not done. */
+	force?: boolean;
+	startTaskSession: StartCrossProjectDependentsInput["startTaskSession"];
+}
+
 export interface CrossProjectAutoStarter {
 	startDependents: (input: StartCrossProjectDependentsInput) => Promise<RuntimeCrossProjectAutoStartResponse>;
+	/** Starts a Backlog card by hand, on any project's board (the "All projects" board's Start). */
+	startTask: (input: StartProjectTaskInput) => Promise<RuntimeProjectsStartTaskResponse>;
 }
 
 interface ReadyTask {
@@ -209,12 +224,48 @@ export function createCrossProjectAutoStarter(deps: CrossProjectAutoStartDepende
 		return response;
 	};
 
+	const runStartTask = async (input: StartProjectTaskInput): Promise<RuntimeProjectsStartTaskResponse> => {
+		const snapshots = await deps.loadProjectBoards();
+		const snapshot = snapshots.find((candidate) => candidate.workspaceId === input.projectId);
+		if (!snapshot) {
+			return { ok: false, error: `Project "${input.projectId}" is not in Kanban.` };
+		}
+		if (!snapshot.board) {
+			return { ok: false, error: `Could not read the board of project "${input.projectId}".` };
+		}
+		const found = findCard(snapshot.board, input.taskId);
+		if (!found) {
+			return { ok: false, error: `Task "${input.taskId}" is no longer on its board.` };
+		}
+		if (found.columnId !== "backlog") {
+			const title = snapshot.board.columns.find((column) => column.id === found.columnId)?.title ?? found.columnId;
+			return { ok: false, error: `Task "${input.taskId}" is in ${title}; only a Backlog card can be started.` };
+		}
+		if (!input.force) {
+			const openPrerequisites = listOpenPrerequisites(snapshot.board, input.taskId, {
+				lookupCrossProjectTask: createSnapshotTaskLookup(snapshots),
+				sessions: Object.fromEntries(snapshot.sessionsByTaskId),
+			});
+			if (openPrerequisites.length > 0) {
+				return { ok: false, openPrerequisites };
+			}
+		}
+		const error = await startReadyTask(
+			{ scope: { workspaceId: snapshot.workspaceId, workspacePath: snapshot.repoPath }, task: found.card },
+			input.startTaskSession,
+		).catch((cause: unknown) => (cause instanceof Error ? cause.message : String(cause)));
+		return error === null ? { ok: true } : { ok: false, error };
+	};
+
+	const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
+		const result = queue.then(work);
+		queue = result.catch(() => undefined);
+		return result;
+	};
+
 	return {
-		startDependents: (input) => {
-			const result = queue.then(() => run(input));
-			queue = result.catch(() => undefined);
-			return result;
-		},
+		startDependents: (input) => enqueue(() => run(input)),
+		startTask: (input) => enqueue(() => runStartTask(input)),
 	};
 }
 

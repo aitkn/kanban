@@ -50,6 +50,7 @@ function createDefaultDeps(serverCwd: string): CreateProjectsApiDependencies {
 		serverCwd,
 		buildProjectsOverview: vi.fn(async () => ({ columns: [], linkedDoneCards: [] })),
 		clearDoneOnAllProjects: vi.fn(async () => ({ clearedTaskCount: 0, clearedProjectCount: 0, failedProjects: [] })),
+		startProjectTask: vi.fn(async () => ({ ok: true })),
 	};
 }
 

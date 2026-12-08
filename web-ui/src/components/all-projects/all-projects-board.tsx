@@ -5,8 +5,13 @@ import { useMemo } from "react";
 
 import { useAllProjectsTaskReferences } from "@/components/all-projects/use-all-projects-task-references";
 import { useClearAllProjectsDone } from "@/components/all-projects/use-clear-all-projects-done";
+import {
+	type StartAllProjectsTask,
+	useStartAllProjectsTask,
+} from "@/components/all-projects/use-start-all-projects-task";
 import { BoardCard } from "@/components/board-card";
 import { ClearTrashDialog } from "@/components/clear-trash-dialog";
+import { BlockedTaskStartDialog } from "@/components/dependencies/blocked-task-start-dialog";
 import type { TaskReferences } from "@/components/dependencies/use-task-reference-navigation";
 import { Button } from "@/components/ui/button";
 import { ColumnIndicator } from "@/components/ui/column-indicator";
@@ -33,6 +38,7 @@ function AllProjectsColumn({
 	onOpenCard,
 	onClearDone,
 	isClearingDone,
+	startTask,
 }: {
 	column: RuntimeProjectsOverviewColumn;
 	shortNames: ReadonlyMap<string, string>;
@@ -42,6 +48,7 @@ function AllProjectsColumn({
 	onOpenCard: (projectId: string, taskId: string) => void;
 	onClearDone: () => void;
 	isClearingDone: boolean;
+	startTask: StartAllProjectsTask;
 }): React.ReactElement {
 	const hiddenCount = column.totalCount - column.cards.length;
 	return (
@@ -89,6 +96,11 @@ function AllProjectsColumn({
 									shortNames,
 								)}
 								onClick={() => onOpenCard(item.projectId, item.card.id)}
+								// Start is the one card action here, and only on Backlog cards.
+								onStart={
+									column.id === "backlog" ? () => startTask.requestStart(item.projectId, item.card) : undefined
+								}
+								isStartLoading={column.id === "backlog" && startTask.isStarting(item.projectId, item.card.id)}
 							/>
 						))}
 						{provided.placeholder}
@@ -107,8 +119,9 @@ function AllProjectsColumn({
 /**
  * sked fork: the read-only "All projects" board: every project's cards in their live columns,
  * labelled `<shortName>#<taskId>`, edged in its project's colour, with their link chips. The only
- * edit is Clear Done, on every project at once; clicking a card or a chip opens that card on its
- * own project the way clicking it there does.
+ * edits are Start on a Backlog card (on its own project, after the same blocked-start question as
+ * on its board) and Clear Done, on every project at once; clicking a card or a chip opens that card
+ * on its own project the way clicking it there does.
  */
 export function AllProjectsBoard({
 	overview,
@@ -129,6 +142,7 @@ export function AllProjectsBoard({
 	const projectColorById = useMemo(() => buildProjectColorById(projects), [projects]);
 	const taskReferencesFor = useAllProjectsTaskReferences({ overview, projects, onOpenCard });
 	const clearDone = useClearAllProjectsDone();
+	const startTask = useStartAllProjectsTask({ shortNames });
 
 	if (!overview) {
 		return (
@@ -158,6 +172,7 @@ export function AllProjectsBoard({
 							onOpenCard={onOpenCard}
 							onClearDone={clearDone.openConfirm}
 							isClearingDone={clearDone.isClearing}
+							startTask={startTask}
 						/>
 					))}
 				</section>
@@ -168,6 +183,12 @@ export function AllProjectsBoard({
 				acrossAllProjects
 				onCancel={clearDone.cancelConfirm}
 				onConfirm={clearDone.confirmClear}
+			/>
+			<BlockedTaskStartDialog
+				request={startTask.pending}
+				projects={projects}
+				onCancel={startTask.cancel}
+				onConfirm={startTask.confirm}
 			/>
 		</DragDropContext>
 	);

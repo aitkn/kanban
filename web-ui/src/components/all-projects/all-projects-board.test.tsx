@@ -1,4 +1,5 @@
-// sked fork: the "All projects" board is read-only, labels every card with its project and shows its link chips.
+// sked fork: the "All projects" board is read-only but for Start on Backlog cards and Clear Done; it labels
+// every card with its project and shows its link chips.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,8 +17,14 @@ import type {
 const mockShowAppToast = vi.hoisted(() => vi.fn());
 vi.mock("@/components/app-toaster", () => ({ showAppToast: mockShowAppToast }));
 const clearDoneMock = vi.hoisted(() => vi.fn());
+const startTaskMock = vi.hoisted(() => vi.fn());
 vi.mock("@/runtime/trpc-client", () => ({
-	getRuntimeTrpcClient: () => ({ projects: { clearDone: { mutate: () => clearDoneMock() } } }),
+	getRuntimeTrpcClient: () => ({
+		projects: {
+			clearDone: { mutate: () => clearDoneMock() },
+			startTask: { mutate: (input: unknown) => startTaskMock(input) },
+		},
+	}),
 }));
 
 function boardCard(id: string, dependsOn?: RuntimeBoardCard["dependsOn"]): RuntimeBoardCard {
@@ -90,6 +97,7 @@ describe("AllProjectsBoard (sked fork)", () => {
 		onOpenCard = vi.fn<(projectId: string, taskId: string) => void>();
 		mockShowAppToast.mockReset();
 		clearDoneMock.mockReset();
+		startTaskMock.mockReset();
 		container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
@@ -132,19 +140,20 @@ describe("AllProjectsBoard (sked fork)", () => {
 		expect(cardElement("prog1").textContent).toContain("web#prog1");
 	});
 
-	it("offers no card actions: no create, start, done, restore or title edit (Clear Done is the one edit)", async () => {
+	it("offers no card actions but Start on Backlog cards: no create, done, restore or title edit", async () => {
 		await render();
 
 		for (const label of [
 			"Create task",
 			"Start all backlog tasks",
-			"Start task",
 			"Move task to done",
 			"Restore task from done",
 			"Edit task title",
 		]) {
 			expect(container.querySelector(`[aria-label="${label}"]`), label).toBeNull();
 		}
+		expect(cardElement("back1").querySelector('[aria-label="Start task"]')).not.toBeNull();
+		expect(container.querySelectorAll('[aria-label="Start task"]')).toHaveLength(1);
 	});
 
 	it("opens a card on its project, and not a Done one", async () => {
@@ -279,5 +288,129 @@ describe("AllProjectsBoard (sked fork)", () => {
 				message: "Could not clear Done on skedai-web (board locked). Cleared 1 card elsewhere.",
 			}),
 		);
+	});
+
+	function startButton(taskId: string): HTMLButtonElement {
+		const button = cardElement(taskId).querySelector<HTMLButtonElement>('[aria-label="Start task"]');
+		if (!button) {
+			throw new Error(`No Start on ${taskId}`);
+		}
+		return button;
+	}
+
+	function dialogButton(label: string): HTMLButtonElement | undefined {
+		return [...document.body.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(
+			(button) => button.textContent === label,
+		);
+	}
+
+	it("starts a Backlog card on its own project, without opening it", async () => {
+		startTaskMock.mockResolvedValue({ ok: true });
+		await render();
+
+		await act(async () => {
+			startButton("back1").click();
+		});
+
+		expect(startTaskMock).toHaveBeenCalledWith({ projectId: "skedai-db", taskId: "back1" });
+		expect(onOpenCard).not.toHaveBeenCalled();
+		expect(mockShowAppToast).not.toHaveBeenCalled();
+		expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
+	});
+
+	it("sends one start while the first is under way", async () => {
+		let resolveStart: (value: { ok: boolean }) => void = () => {};
+		startTaskMock.mockReturnValue(
+			new Promise((resolve) => {
+				resolveStart = resolve;
+			}),
+		);
+		await render();
+
+		await act(async () => {
+			startButton("back1").click();
+		});
+		expect(startButton("back1").disabled).toBe(true);
+		await act(async () => {
+			startButton("back1").click();
+			resolveStart({ ok: true });
+		});
+
+		expect(startTaskMock).toHaveBeenCalledTimes(1);
+		expect(startButton("back1").disabled).toBe(false);
+	});
+
+	it("asks before starting a blocked card, naming every prerequisite with its project; cancel starts nothing", async () => {
+		startTaskMock.mockResolvedValue({
+			ok: false,
+			openPrerequisites: [
+				{ taskId: "revw1", columnId: "review", title: "Title revw1" },
+				{ taskId: "prog1", projectId: "skedai-web", columnId: "in_progress", title: "Title prog1" },
+			],
+		});
+		await render();
+
+		await act(async () => {
+			startButton("back1").click();
+		});
+
+		const dialog = document.body.querySelector('[role="alertdialog"]');
+		expect(dialog?.textContent).toContain("Start a blocked task?");
+		const refs = [...(dialog?.querySelectorAll('[aria-label="Open prerequisites"] li') ?? [])].map(
+			(row) => row.textContent,
+		);
+		expect(refs).toEqual(["db#revw1ReviewTitle revw1", "web#prog1In ProgressTitle prog1"]);
+
+		await act(async () => {
+			dialogButton("Cancel")?.click();
+		});
+
+		expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
+		expect(startTaskMock).toHaveBeenCalledTimes(1);
+		expect(mockShowAppToast).not.toHaveBeenCalled();
+	});
+
+	it("starts a blocked card with force after Start anyway", async () => {
+		startTaskMock
+			.mockResolvedValueOnce({
+				ok: false,
+				openPrerequisites: [{ taskId: "revw1", columnId: "review", title: "Title revw1" }],
+			})
+			.mockResolvedValueOnce({ ok: true });
+		await render();
+
+		await act(async () => {
+			startButton("back1").click();
+		});
+		await act(async () => {
+			dialogButton("Start anyway")?.click();
+		});
+
+		expect(startTaskMock.mock.calls).toEqual([
+			[{ projectId: "skedai-db", taskId: "back1" }],
+			[{ projectId: "skedai-db", taskId: "back1", force: true }],
+		]);
+		expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
+	});
+
+	it("names the card in a toast when it could not be started", async () => {
+		startTaskMock.mockResolvedValueOnce({ ok: false, error: "No runnable agent command is configured." });
+		await render();
+
+		await act(async () => {
+			startButton("back1").click();
+		});
+		startTaskMock.mockRejectedValueOnce(new Error("runtime unreachable"));
+		await act(async () => {
+			startButton("back1").click();
+		});
+
+		expect(mockShowAppToast.mock.calls.map(([toast]) => toast)).toEqual([
+			expect.objectContaining({
+				intent: "danger",
+				message: "Could not start db#back1: No runnable agent command is configured.",
+			}),
+			expect.objectContaining({ intent: "danger", message: "Could not start db#back1: runtime unreachable" }),
+		]);
 	});
 });

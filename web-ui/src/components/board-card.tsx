@@ -253,6 +253,7 @@ export function BoardCard({
 	isCommitLoading = false,
 	isOpenPrLoading = false,
 	isMoveToTrashLoading = false,
+	isStartLoading = false,
 	onDependencyPointerDown,
 	onDependencyPointerEnter,
 	isDependencySource = false,
@@ -283,6 +284,8 @@ export function BoardCard({
 	isCommitLoading?: boolean;
 	isOpenPrLoading?: boolean;
 	isMoveToTrashLoading?: boolean;
+	/** sked fork: a start of this card is under way; its Start button shows a spinner and is disabled. */
+	isStartLoading?: boolean;
 	onDependencyPointerDown?: (taskId: string, event: MouseEvent<HTMLElement>) => void;
 	onDependencyPointerEnter?: (taskId: string) => void;
 	isDependencySource?: boolean;
@@ -294,9 +297,10 @@ export function BoardCard({
 	/** sked fork: resolves and opens the cards this card links to and from; without it no chips render. */
 	taskReferences?: TaskReferences;
 	/**
-	 * sked fork: the "All projects" board. No drag, no Start/Done/Restore/Commit/Open PR buttons and
-	 * no worktree line (the workspace metadata store holds the current project's tasks only); clicking
-	 * still opens the card. Pass no edit, link or action handlers with it.
+	 * sked fork: the "All projects" board. No drag, no Done/Restore/Commit/Open PR buttons and no
+	 * worktree line (the workspace metadata store holds the current project's tasks only); clicking
+	 * still opens the card. A Backlog card shows Start only when `onStart` is passed. Pass no edit or
+	 * link handlers with it.
 	 */
 	readOnly?: boolean;
 	/** sked fork: the card's project colour on the "All projects" board, as its left edge. */
@@ -681,12 +685,13 @@ export function BoardCard({
 										</span>
 									</Tooltip>
 								) : null}
-								{/* sked fork: no board actions on the "All projects" board. */}
-								{readOnly ? null : columnId === "backlog" ? (
+								{/* sked fork: on the "All projects" board, Start (when passed) is the only card action. */}
+								{readOnly && !(columnId === "backlog" && onStart) ? null : columnId === "backlog" ? (
 									<Button
-										icon={<Play size={14} />}
+										icon={isStartLoading ? <Spinner size={13} /> : <Play size={14} />}
 										variant="ghost"
 										size="sm"
+										disabled={isStartLoading}
 										aria-label="Start task"
 										onMouseDown={stopEvent}
 										onClick={(event) => {
