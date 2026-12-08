@@ -388,6 +388,11 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				// sked fork: the read-only "All projects" board.
 				buildProjectsOverview: deps.workspaceRegistry.buildProjectsOverview,
 				clearDoneOnAllProjects: async () => (await clearDoneOnAllProjects(clearDoneDependencies)).response,
+				startProjectTask: async (input) =>
+					await crossProjectAutoStarter.startTask({
+						...input,
+						startTaskSession: runtimeApi.startTaskSession,
+					}),
 				pickDirectoryPathFromSystemDialog: deps.pickDirectoryPathFromSystemDialog,
 				serverCwd: process.cwd(),
 			}),

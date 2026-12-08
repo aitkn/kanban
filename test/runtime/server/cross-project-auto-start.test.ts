@@ -141,6 +141,8 @@ function createHarness(
 		},
 		finish: (projectId: string, taskId: string, startingTaskIds?: string[]) =>
 			starter.startDependents({ projectId, taskId, startingTaskIds, startTaskSession }),
+		start: (projectId: string, taskId: string, force?: boolean) =>
+			starter.startTask({ projectId, taskId, force, startTaskSession }),
 	};
 }
 
@@ -243,6 +245,130 @@ describe("createCrossProjectAutoStarter", () => {
 			failedTasks: [{ projectId: WEB, taskId: "web1", error: "No runnable agent command is configured." }],
 		});
 		expect(getTaskColumnId(harness.boards[WEB] as RuntimeBoardData, "web1")).toBe("backlog");
+	});
+});
+
+function interrupted(taskId: string): RuntimeTaskSessionSummary {
+	return { ...running(taskId), state: "interrupted" };
+}
+
+describe("starting a Backlog card by hand on any project (the All projects board's Start)", () => {
+	it("starts it like auto-start does: a session with its prompt and images, then In Progress", async () => {
+		const withImage: RuntimeBoardCard = {
+			...card("web1"),
+			images: [{ id: "img1", data: "AAAA", mimeType: "image/png" }],
+		};
+		const harness = createHarness({ [DB]: board({}), [WEB]: board({ backlog: [withImage] }) });
+
+		expect(await harness.start(WEB, "web1")).toEqual({ ok: true });
+
+		expect(harness.started).toEqual([
+			{
+				projectId: WEB,
+				request: expect.objectContaining({
+					taskId: "web1",
+					prompt: "Prompt for web1",
+					images: withImage.images,
+					baseRef: "main",
+				}),
+			},
+		]);
+		expect(getTaskColumnId(harness.boards[WEB] as RuntimeBoardData, "web1")).toBe("in_progress");
+		expect(harness.notified).toEqual([WEB]);
+	});
+
+	it("starts nothing while a prerequisite is open, on its own board or another, and lists them", async () => {
+		// web2 is linked on the board only (no dependsOn entry), which the All projects board cannot see.
+		const webBoard: RuntimeBoardData = {
+			...board({ backlog: [card("web1", [{ taskId: "api1", projectId: API }])], in_progress: [card("web2")] }),
+			dependencies: [{ id: "dep1", fromTaskId: "web1", toTaskId: "web2", createdAt: 1 }],
+		};
+		const harness = createHarness({ [API]: board({ review: [card("api1")] }), [WEB]: webBoard });
+
+		expect(await harness.start(WEB, "web1")).toEqual({
+			ok: false,
+			openPrerequisites: [
+				{ taskId: "web2", columnId: "in_progress", title: "Title of web2" },
+				{ taskId: "api1", projectId: API, columnId: "review", title: "Title of api1" },
+			],
+		});
+		expect(harness.started).toEqual([]);
+		expect(getTaskColumnId(harness.boards[WEB] as RuntimeBoardData, "web1")).toBe("backlog");
+		expect(harness.notified).toEqual([]);
+	});
+
+	it("starts a blocked card anyway when forced", async () => {
+		const harness = createHarness({
+			[API]: board({ review: [card("api1")] }),
+			[WEB]: board({ backlog: [card("web1", [{ taskId: "api1", projectId: API }])] }),
+		});
+
+		expect(await harness.start(WEB, "web1", true)).toEqual({ ok: true });
+		expect(harness.started.map((entry) => entry.request.taskId)).toEqual(["web1"]);
+		expect(getTaskColumnId(harness.boards[WEB] as RuntimeBoardData, "web1")).toBe("in_progress");
+	});
+
+	it("is not blocked by a Done, deleted or interrupted prerequisite (live columns, as on the board)", async () => {
+		const harness = createHarness(
+			{
+				[API]: board({ trash: [card("api1")] }),
+				[WEB]: board({
+					backlog: [
+						card("web1", [
+							{ taskId: "api1", projectId: API },
+							{ taskId: "gone", projectId: API },
+							{ taskId: "web2" },
+						]),
+					],
+					in_progress: [card("web2")],
+				}),
+			},
+			{ [WEB]: [interrupted("web2")] },
+		);
+
+		expect(await harness.start(WEB, "web1")).toEqual({ ok: true });
+	});
+
+	it("refuses a card that is no longer in Backlog, a missing card and an unknown project", async () => {
+		const harness = createHarness({ [WEB]: board({ in_progress: [card("web1")] }) });
+
+		expect(await harness.start(WEB, "web1")).toEqual({
+			ok: false,
+			error: 'Task "web1" is in In Progress; only a Backlog card can be started.',
+		});
+		expect(await harness.start(WEB, "nope")).toEqual({
+			ok: false,
+			error: 'Task "nope" is no longer on its board.',
+		});
+		expect(await harness.start("gone-project", "web1")).toEqual({
+			ok: false,
+			error: 'Project "gone-project" is not in Kanban.',
+		});
+		expect(harness.started).toEqual([]);
+	});
+
+	it("reports a session that would not start and leaves the card in Backlog", async () => {
+		const harness = createHarness({ [WEB]: board({ backlog: [card("web1")] }) });
+		harness.failStart("web1");
+
+		expect(await harness.start(WEB, "web1")).toEqual({
+			ok: false,
+			error: "No runnable agent command is configured.",
+		});
+		expect(getTaskColumnId(harness.boards[WEB] as RuntimeBoardData, "web1")).toBe("backlog");
+	});
+
+	it("never starts a card twice when an auto-start and a manual start of it run together", async () => {
+		const harness = createHarness({
+			[DB]: board({ trash: [card("db1")] }),
+			[WEB]: board({ backlog: [card("web1", [{ taskId: "db1", projectId: DB }])] }),
+		});
+
+		const [autoStart, manualStart] = await Promise.all([harness.finish(DB, "db1"), harness.start(WEB, "web1")]);
+
+		expect(autoStart.startedTasks.map((task) => task.taskId)).toEqual(["web1"]);
+		expect(manualStart).toMatchObject({ ok: false, error: expect.stringContaining("only a Backlog card") });
+		expect(harness.started).toHaveLength(1);
 	});
 });
 

@@ -7,6 +7,8 @@ import type {
 	RuntimeProjectSummary,
 	RuntimeProjectsClearDoneResponse,
 	RuntimeProjectsOverviewResponse,
+	RuntimeProjectsStartTaskRequest,
+	RuntimeProjectsStartTaskResponse,
 	RuntimeProjectTaskCounts,
 } from "../core/api-contract";
 import { parseDirectoryListRequest, parseProjectAddRequest, parseProjectRemoveRequest } from "../core/api-validation";
@@ -62,6 +64,8 @@ export interface CreateProjectsApiDependencies {
 	buildProjectsOverview: () => Promise<RuntimeProjectsOverviewResponse>;
 	/** sked fork: "Clear Done" on the "All projects" board (`clearDoneOnAllProjects`). */
 	clearDoneOnAllProjects: () => Promise<RuntimeProjectsClearDoneResponse>;
+	/** sked fork: Start on a Backlog card of the "All projects" board (`CrossProjectAutoStarter.startTask`). */
+	startProjectTask: (input: RuntimeProjectsStartTaskRequest) => Promise<RuntimeProjectsStartTaskResponse>;
 }
 
 export function createProjectsApi(deps: CreateProjectsApiDependencies): RuntimeTrpcContext["projectsApi"] {
@@ -72,6 +76,8 @@ export function createProjectsApi(deps: CreateProjectsApiDependencies): RuntimeT
 		getProjectsOverview: async () => await deps.buildProjectsOverview(),
 		// sked fork: "Clear Done" on the "All projects" board.
 		clearDoneOnAllProjects: async () => await deps.clearDoneOnAllProjects(),
+		// sked fork: Start on a Backlog card of the "All projects" board.
+		startProjectTask: async (input) => await deps.startProjectTask(input),
 		listProjects: async (preferredWorkspaceId) => {
 			const payload = await deps.buildProjectsPayload(preferredWorkspaceId);
 			return {

@@ -67,6 +67,8 @@ import type {
 	RuntimeProjectsClearDoneResponse,
 	RuntimeProjectsOverviewResponse,
 	RuntimeProjectsResponse,
+	RuntimeProjectsStartTaskRequest,
+	RuntimeProjectsStartTaskResponse,
 	RuntimeRunUpdateResponse,
 	RuntimeShellSessionStartRequest,
 	RuntimeShellSessionStartResponse,
@@ -164,6 +166,8 @@ import {
 	runtimeProjectsClearDoneResponseSchema,
 	runtimeProjectsOverviewResponseSchema,
 	runtimeProjectsResponseSchema,
+	runtimeProjectsStartTaskRequestSchema,
+	runtimeProjectsStartTaskResponseSchema,
 	runtimeRunUpdateResponseSchema,
 	runtimeShellSessionStartRequestSchema,
 	runtimeShellSessionStartResponseSchema,
@@ -369,6 +373,8 @@ export interface RuntimeTrpcContext {
 		getProjectsOverview: () => Promise<RuntimeProjectsOverviewResponse>;
 		/** sked fork: "Clear Done" on the "All projects" board. */
 		clearDoneOnAllProjects: () => Promise<RuntimeProjectsClearDoneResponse>;
+		/** sked fork: Start on a Backlog card of the "All projects" board, on any project. */
+		startProjectTask: (input: RuntimeProjectsStartTaskRequest) => Promise<RuntimeProjectsStartTaskResponse>;
 		addProject: (
 			preferredWorkspaceId: string | null,
 			input: RuntimeProjectAddRequest,
@@ -744,6 +750,13 @@ export const runtimeAppRouter = t.router({
 		clearDone: t.procedure.output(runtimeProjectsClearDoneResponseSchema).mutation(async ({ ctx }) => {
 			return await ctx.projectsApi.clearDoneOnAllProjects();
 		}),
+		// sked fork: Start on a Backlog card of the "All projects" board, whichever project it is on.
+		startTask: t.procedure
+			.input(runtimeProjectsStartTaskRequestSchema)
+			.output(runtimeProjectsStartTaskResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.projectsApi.startProjectTask(input);
+			}),
 		add: t.procedure
 			.input(runtimeProjectAddRequestSchema)
 			.output(runtimeProjectAddResponseSchema)

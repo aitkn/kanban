@@ -597,6 +597,33 @@ export const runtimeProjectsClearDoneResponseSchema = z.object({
 });
 export type RuntimeProjectsClearDoneResponse = z.infer<typeof runtimeProjectsClearDoneResponseSchema>;
 
+/**
+ * sked fork: Start on a Backlog card of the "All projects" board, whichever project it is on. The
+ * runtime checks its prerequisites as `kanban task start` does; `force` is "Start anyway".
+ */
+export const runtimeProjectsStartTaskRequestSchema = z.object({
+	projectId: z.string(),
+	taskId: z.string(),
+	force: z.boolean().optional(),
+});
+export type RuntimeProjectsStartTaskRequest = z.infer<typeof runtimeProjectsStartTaskRequestSchema>;
+
+/** A prerequisite that still blocks its card (`OpenPrerequisite`); `projectId` is set for another project's card. */
+export const runtimeOpenPrerequisiteSchema = z.object({
+	taskId: z.string(),
+	projectId: z.string().optional(),
+	columnId: runtimeBoardColumnIdEnum.exclude(["trash"]),
+	title: z.string(),
+});
+
+export const runtimeProjectsStartTaskResponseSchema = z.object({
+	ok: z.boolean(),
+	/** Set, with `ok` false and nothing started, when the card waits on these and `force` was not passed. */
+	openPrerequisites: z.array(runtimeOpenPrerequisiteSchema).optional(),
+	error: z.string().optional(),
+});
+export type RuntimeProjectsStartTaskResponse = z.infer<typeof runtimeProjectsStartTaskResponseSchema>;
+
 export const runtimeProjectAddRequestSchema = z
 	.object({
 		path: z.string().optional(),
