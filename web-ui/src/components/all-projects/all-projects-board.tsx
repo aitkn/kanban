@@ -1,10 +1,14 @@
 import { DragDropContext, Droppable } from "@hello-pangea/dnd";
 import { formatProjectTaskRef } from "@runtime-project-short-name";
+import { Trash2 } from "lucide-react";
 import { useMemo } from "react";
 
 import { useAllProjectsTaskReferences } from "@/components/all-projects/use-all-projects-task-references";
+import { useClearAllProjectsDone } from "@/components/all-projects/use-clear-all-projects-done";
 import { BoardCard } from "@/components/board-card";
+import { ClearTrashDialog } from "@/components/clear-trash-dialog";
 import type { TaskReferences } from "@/components/dependencies/use-task-reference-navigation";
+import { Button } from "@/components/ui/button";
 import { ColumnIndicator } from "@/components/ui/column-indicator";
 import { Spinner } from "@/components/ui/spinner";
 import type {
@@ -12,6 +16,7 @@ import type {
 	RuntimeProjectsOverviewColumn,
 	RuntimeProjectsOverviewResponse,
 } from "@/runtime/types";
+import { buildProjectColorById } from "@/utils/project-colors";
 
 const noop = (): void => {};
 
@@ -23,14 +28,20 @@ function AllProjectsColumn({
 	column,
 	shortNames,
 	projectPathById,
+	projectColorById,
 	taskReferencesFor,
 	onOpenCard,
+	onClearDone,
+	isClearingDone,
 }: {
 	column: RuntimeProjectsOverviewColumn;
 	shortNames: ReadonlyMap<string, string>;
 	projectPathById: ReadonlyMap<string, string>;
+	projectColorById: ReadonlyMap<string, string>;
 	taskReferencesFor: (projectId: string) => TaskReferences;
 	onOpenCard: (projectId: string, taskId: string) => void;
+	onClearDone: () => void;
+	isClearingDone: boolean;
 }): React.ReactElement {
 	const hiddenCount = column.totalCount - column.cards.length;
 	return (
@@ -43,6 +54,20 @@ function AllProjectsColumn({
 				<ColumnIndicator columnId={column.id} />
 				<span className="font-semibold text-sm">{column.title}</span>
 				<span className="text-text-secondary text-xs">{column.totalCount}</span>
+				{column.id === "trash" ? (
+					<div className="ml-auto">
+						<Button
+							icon={isClearingDone ? <Spinner size={13} /> : <Trash2 size={14} />}
+							variant="ghost"
+							size="sm"
+							className="text-status-red hover:text-status-red"
+							onClick={onClearDone}
+							disabled={column.totalCount === 0 || isClearingDone}
+							aria-label="Clear done"
+							title={column.totalCount > 0 ? "Clear done items permanently, on every project" : "Done is empty"}
+						/>
+					</div>
+				) : null}
 			</div>
 			<Droppable droppableId={`all-projects-${column.id}`} type="CARD" isDropDisabled>
 				{(provided) => (
@@ -57,6 +82,7 @@ function AllProjectsColumn({
 								sessionSummary={item.session ?? undefined}
 								workspacePath={projectPathById.get(item.projectId) ?? null}
 								readOnly
+								projectColor={projectColorById.get(item.projectId)}
 								taskReferences={taskReferencesFor(item.projectId)}
 								taskRefLabel={formatProjectTaskRef(
 									{ projectId: item.projectId, taskId: item.card.id },
@@ -80,8 +106,9 @@ function AllProjectsColumn({
 
 /**
  * sked fork: the read-only "All projects" board: every project's cards in their live columns,
- * labelled `<shortName>#<taskId>`, with their link chips. Nothing here edits a board; clicking a
- * card or a chip opens that card on its own project the way clicking it there does.
+ * labelled `<shortName>#<taskId>`, edged in its project's colour, with their link chips. The only
+ * edit is Clear Done, on every project at once; clicking a card or a chip opens that card on its
+ * own project the way clicking it there does.
  */
 export function AllProjectsBoard({
 	overview,
@@ -99,7 +126,9 @@ export function AllProjectsBoard({
 		[projects],
 	);
 	const projectPathById = useMemo(() => new Map(projects.map((project) => [project.id, project.path])), [projects]);
+	const projectColorById = useMemo(() => buildProjectColorById(projects), [projects]);
 	const taskReferencesFor = useAllProjectsTaskReferences({ overview, projects, onOpenCard });
+	const clearDone = useClearAllProjectsDone();
 
 	if (!overview) {
 		return (
@@ -124,12 +153,22 @@ export function AllProjectsBoard({
 							column={column}
 							shortNames={shortNames}
 							projectPathById={projectPathById}
+							projectColorById={projectColorById}
 							taskReferencesFor={taskReferencesFor}
 							onOpenCard={onOpenCard}
+							onClearDone={clearDone.openConfirm}
+							isClearingDone={clearDone.isClearing}
 						/>
 					))}
 				</section>
 			</div>
+			<ClearTrashDialog
+				open={clearDone.isConfirmOpen}
+				taskCount={overview.columns.find((column) => column.id === "trash")?.totalCount ?? 0}
+				acrossAllProjects
+				onCancel={clearDone.cancelConfirm}
+				onConfirm={clearDone.confirmClear}
+			/>
 		</DragDropContext>
 	);
 }

@@ -15,6 +15,10 @@ import type {
 
 const mockShowAppToast = vi.hoisted(() => vi.fn());
 vi.mock("@/components/app-toaster", () => ({ showAppToast: mockShowAppToast }));
+const clearDoneMock = vi.hoisted(() => vi.fn());
+vi.mock("@/runtime/trpc-client", () => ({
+	getRuntimeTrpcClient: () => ({ projects: { clearDone: { mutate: () => clearDoneMock() } } }),
+}));
 
 function boardCard(id: string, dependsOn?: RuntimeBoardCard["dependsOn"]): RuntimeBoardCard {
 	return {
@@ -85,6 +89,7 @@ describe("AllProjectsBoard (sked fork)", () => {
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		onOpenCard = vi.fn<(projectId: string, taskId: string) => void>();
 		mockShowAppToast.mockReset();
+		clearDoneMock.mockReset();
 		container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
@@ -127,7 +132,7 @@ describe("AllProjectsBoard (sked fork)", () => {
 		expect(cardElement("prog1").textContent).toContain("web#prog1");
 	});
 
-	it("offers no board actions: no create, start, done, restore or title edit", async () => {
+	it("offers no card actions: no create, start, done, restore or title edit (Clear Done is the one edit)", async () => {
 		await render();
 
 		for (const label of [
@@ -136,7 +141,6 @@ describe("AllProjectsBoard (sked fork)", () => {
 			"Start task",
 			"Move task to done",
 			"Restore task from done",
-			"Clear done",
 			"Edit task title",
 		]) {
 			expect(container.querySelector(`[aria-label="${label}"]`), label).toBeNull();
@@ -211,6 +215,69 @@ describe("AllProjectsBoard (sked fork)", () => {
 		]);
 		expect(mockShowAppToast).toHaveBeenCalledWith(
 			expect.objectContaining({ message: expect.stringContaining("web#old9") }),
+		);
+	});
+
+	it("edges each card in its project's colour, a different one per project", async () => {
+		await render();
+
+		const dbColor = cardElement("back1").querySelector("[data-project-color]")?.getAttribute("data-project-color");
+		const webColor = cardElement("prog1").querySelector("[data-project-color]")?.getAttribute("data-project-color");
+		expect(dbColor).toBeTruthy();
+		expect(cardElement("revw1").querySelector("[data-project-color]")?.getAttribute("data-project-color")).toBe(
+			dbColor,
+		);
+		expect(webColor).toBeTruthy();
+		expect(webColor).not.toBe(dbColor);
+	});
+
+	it("clears Done on every project after confirming, and says what it cleared", async () => {
+		clearDoneMock.mockResolvedValue({ clearedTaskCount: 9, clearedProjectCount: 2, failedProjects: [] });
+		await render();
+
+		const clearButton = container.querySelector<HTMLButtonElement>('[aria-label="Clear done"]');
+		expect(clearButton?.disabled).toBe(false);
+		await act(async () => {
+			clearButton?.click();
+		});
+		expect(document.body.textContent).toContain("permanently delete 9 tasks from Done on every project.");
+		expect(clearDoneMock).not.toHaveBeenCalled();
+
+		const confirm = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+			(button) => button.textContent === "Clear Done",
+		);
+		await act(async () => {
+			confirm?.click();
+		});
+
+		expect(clearDoneMock).toHaveBeenCalledTimes(1);
+		expect(mockShowAppToast).toHaveBeenCalledWith(
+			expect.objectContaining({ intent: "success", message: "Cleared 9 cards from Done on 2 projects." }),
+		);
+	});
+
+	it("names the projects it could not clear", async () => {
+		clearDoneMock.mockResolvedValue({
+			clearedTaskCount: 1,
+			clearedProjectCount: 1,
+			failedProjects: [{ projectId: "skedai-web", error: "board locked" }],
+		});
+		await render();
+
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>('[aria-label="Clear done"]')?.click();
+		});
+		await act(async () => {
+			[...document.body.querySelectorAll<HTMLButtonElement>("button")]
+				.find((button) => button.textContent === "Clear Done")
+				?.click();
+		});
+
+		expect(mockShowAppToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				intent: "danger",
+				message: "Could not clear Done on skedai-web (board locked). Cleared 1 card elsewhere.",
+			}),
 		);
 	});
 });

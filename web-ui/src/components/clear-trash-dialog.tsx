@@ -17,11 +17,14 @@ export function ClearTrashDialog({
 	taskCount,
 	onCancel,
 	onConfirm,
+	acrossAllProjects = false,
 }: {
 	open: boolean;
 	taskCount: number;
 	onCancel: () => void;
 	onConfirm: () => void;
+	/** sked fork: "Clear Done" on the "All projects" board deletes every project's Done cards. */
+	acrossAllProjects?: boolean;
 }): ReactElement {
 	const taskLabel = taskCount === 1 ? "task" : "tasks";
 
@@ -37,7 +40,8 @@ export function ClearTrashDialog({
 			</AlertDialogHeader>
 			<AlertDialogBody>
 				<AlertDialogDescription>
-					This will permanently delete {taskCount} {taskLabel} from Done.
+					This will permanently delete {taskCount} {taskLabel} from Done
+					{acrossAllProjects ? " on every project" : ""}.
 				</AlertDialogDescription>
 				<p className="text-text-primary">This action cannot be undone.</p>
 			</AlertDialogBody>

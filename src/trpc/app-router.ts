@@ -64,6 +64,7 @@ import type {
 	RuntimeProjectDirectoryPickerResponse,
 	RuntimeProjectRemoveRequest,
 	RuntimeProjectRemoveResponse,
+	RuntimeProjectsClearDoneResponse,
 	RuntimeProjectsOverviewResponse,
 	RuntimeProjectsResponse,
 	RuntimeRunUpdateResponse,
@@ -160,6 +161,7 @@ import {
 	runtimeProjectDirectoryPickerResponseSchema,
 	runtimeProjectRemoveRequestSchema,
 	runtimeProjectRemoveResponseSchema,
+	runtimeProjectsClearDoneResponseSchema,
 	runtimeProjectsOverviewResponseSchema,
 	runtimeProjectsResponseSchema,
 	runtimeRunUpdateResponseSchema,
@@ -365,6 +367,8 @@ export interface RuntimeTrpcContext {
 		listProjects: (preferredWorkspaceId: string | null) => Promise<RuntimeProjectsResponse>;
 		/** sked fork: the read-only "All projects" board. */
 		getProjectsOverview: () => Promise<RuntimeProjectsOverviewResponse>;
+		/** sked fork: "Clear Done" on the "All projects" board. */
+		clearDoneOnAllProjects: () => Promise<RuntimeProjectsClearDoneResponse>;
 		addProject: (
 			preferredWorkspaceId: string | null,
 			input: RuntimeProjectAddRequest,
@@ -735,6 +739,10 @@ export const runtimeAppRouter = t.router({
 		// sked fork: refetched by a browser showing the "All projects" board when projects_updated arrives.
 		overview: t.procedure.output(runtimeProjectsOverviewResponseSchema).query(async ({ ctx }) => {
 			return await ctx.projectsApi.getProjectsOverview();
+		}),
+		// sked fork: "Clear Done" on the "All projects" board: every project's Done cards.
+		clearDone: t.procedure.output(runtimeProjectsClearDoneResponseSchema).mutation(async ({ ctx }) => {
+			return await ctx.projectsApi.clearDoneOnAllProjects();
 		}),
 		add: t.procedure
 			.input(runtimeProjectAddRequestSchema)

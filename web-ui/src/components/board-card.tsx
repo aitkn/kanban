@@ -265,6 +265,7 @@ export function BoardCard({
 	readOnly = false,
 	taskRefLabel,
 	draggableId = card.id,
+	projectColor,
 }: {
 	card: BoardCardModel;
 	index: number;
@@ -298,6 +299,8 @@ export function BoardCard({
 	 * still opens the card. Pass no edit, link or action handlers with it.
 	 */
 	readOnly?: boolean;
+	/** sked fork: the card's project colour on the "All projects" board, as its left edge. */
+	projectColor?: string;
 	/** sked fork: shown in place of the bare id, e.g. `db#c64f9` on the "All projects" board. */
 	taskRefLabel?: string;
 	/** sked fork: unique within its board; card ids repeat across projects on the "All projects" board. */
@@ -604,6 +607,8 @@ export function BoardCard({
 								isDependencySource && "kb-board-card-dependency-source",
 								isDependencyTarget && "kb-board-card-dependency-target",
 							)}
+							style={projectColor ? { borderLeftColor: projectColor, borderLeftWidth: 4 } : undefined}
+							data-project-color={projectColor}
 						>
 							<div className="flex items-center gap-2" style={{ minHeight: 24 }}>
 								{statusMarker ? <div className="inline-flex items-center">{statusMarker}</div> : null}
